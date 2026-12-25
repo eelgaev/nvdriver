@@ -1,6 +1,9 @@
 //! Exact 580.178.04 C ABI layouts for the `nvUvmInterface*` RM<->UVM boundary
 //! (`/usr/src/nvidia-srv-580.178.04/common/inc/nv_uvm_types.h`), with the
-//! 620.73.04 field additions behind `cfg(nv_rs_uvm_abi_620)`.
+//! 620.73.04 field additions behind `cfg(nv_rs_uvm_abi_620)` and the smaller
+//! 550.54.15 structures behind `cfg(nv_rs_uvm_abi_550)` (never both). The 550
+//! layouts come from NVIDIA's MIT-licensed 550.54.15 `nv_uvm_types.h`; they are the
+//! same for x86_64 and powerpc64le.
 //!
 //! Every struct size, alignment, and field offset is verified by compile-time
 //! `size_of`/`offset_of!` assertions against the C compiler's layout of
@@ -11,7 +14,8 @@ use core::mem::{align_of, offset_of, size_of};
 pub const UVM_GPU_NAME_LENGTH: usize = 0x40;
 pub const UVM_COPY_ENGINE_COUNT_MAX: usize = 64;
 
-/// `UVM_LINK_TYPE` enum from `nv_uvm_types.h`.
+/// `UVM_LINK_TYPE` enum from `nv_uvm_types.h`. 550 has no NVLink 5 and gives C2C the
+/// value 6. No GPU a 550 build serves (GV100) has either, so the values are not split.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UvmLinkType {
@@ -48,7 +52,12 @@ pub struct UvmGpuClientInfo {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UvmGpuConfComputeCaps {
+    /// `UvmGpuConfComputeMode`; 0 is `UVM_GPU_CONF_COMPUTE_MODE_NONE`.
+    #[cfg(nv_rs_uvm_abi_550)]
+    pub mode: u32,
+    #[cfg(not(nv_rs_uvm_abi_550))]
     pub b_conf_computing_enabled: u8,
+    #[cfg(not(nv_rs_uvm_abi_550))]
     pub b_key_rotation_enabled: u8,
     #[cfg(nv_rs_uvm_abi_620)]
     pub bmsai_enabled: u8,
@@ -84,6 +93,7 @@ pub struct UvmGpuInfo {
     pub max_gpc_count: u32,
     pub tpc_count: u32,
     pub max_tpc_per_gpc_count: u32,
+    #[cfg(not(nv_rs_uvm_abi_550))]
     pub access_cntr_buffer_count: u32,
     pub smc_enabled: u8,
     pub smc_swizz_id: u32,
@@ -98,11 +108,17 @@ pub struct UvmGpuInfo {
     pub egm_enabled: u8,
     pub egm_peer_id: u8,
     pub egm_base_addr: u64,
+    #[cfg(not(nv_rs_uvm_abi_550))]
     pub nvswitch_egm_memory_window_start: u64,
+    #[cfg(not(nv_rs_uvm_abi_550))]
     pub ats_support: u8,
+    #[cfg(not(nv_rs_uvm_abi_550))]
     pub non_pasid_ats_support: u8,
+    #[cfg(not(nv_rs_uvm_abi_550))]
     pub cdmm_enabled: u8,
+    #[cfg(not(nv_rs_uvm_abi_550))]
     pub nvl_direct_connect: u8,
+    #[cfg(not(nv_rs_uvm_abi_550))]
     pub nvl_direct_connect_memory_window_start: u64,
     #[cfg(nv_rs_uvm_abi_620)]
     pub gpu_arch_is_zero_fb: u8,
@@ -125,10 +141,15 @@ pub struct UvmGpuFbInfo {
     pub reserved_heap_size: u32,
     pub b_zero_fb: u8,
     pub max_vidmem_page_size: u64,
+    #[cfg(not(nv_rs_uvm_abi_550))]
     pub b_static_bar1_enabled: u8,
+    #[cfg(not(nv_rs_uvm_abi_550))]
     pub b_static_bar1_write_combined: u8,
+    #[cfg(not(nv_rs_uvm_abi_550))]
     pub static_bar1_start_offset: u64,
+    #[cfg(not(nv_rs_uvm_abi_550))]
     pub static_bar1_size: u64,
+    #[cfg(not(nv_rs_uvm_abi_550))]
     pub heap_start: u32,
 }
 
@@ -251,7 +272,14 @@ impl Default for UvmGpuCopyEnginesCaps {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UvmGpuAccessCntrConfig {
+    /// 550: `mimcGranularity`, the counters of a GPU's accesses to other memory.
     pub granularity: u32,
+    #[cfg(nv_rs_uvm_abi_550)]
+    pub momc_granularity: u32,
+    #[cfg(nv_rs_uvm_abi_550)]
+    pub mimc_use_limit: u32,
+    #[cfg(nv_rs_uvm_abi_550)]
+    pub momc_use_limit: u32,
     pub threshold: u32,
 }
 
@@ -278,10 +306,15 @@ pub struct UvmGpuP2PCapsParams {
     pub p2p_link: u32,
     pub optimal_nvlink_write_ces: [u32; 2],
     pub total_link_line_rate_mbps: u32,
+    #[cfg(not(nv_rs_uvm_abi_550))]
     pub bar1_dma_address: [u64; 2],
+    #[cfg(not(nv_rs_uvm_abi_550))]
     pub bar1_dma_size: [u64; 2],
     #[cfg(nv_rs_uvm_abi_620)]
     pub bar1_pcie_atomics: [u8; 2],
+    /// Bit 0 is `indirectAccess`.
+    #[cfg(nv_rs_uvm_abi_550)]
+    pub flags: u32,
 }
 
 // Compile-time C ABI verification against 580.178.04 `nv_uvm_types.h`
@@ -302,13 +335,36 @@ const _: () = {
     #[cfg(nv_rs_uvm_abi_620)]
     assert!(offset_of!(UvmPlatformInfo, cdmm_enabled) == 4);
     assert!(size_of::<UvmGpuClientInfo>() == 8 && align_of::<UvmGpuClientInfo>() == 4);
-    #[cfg(not(nv_rs_uvm_abi_620))]
+    #[cfg(nv_rs_uvm_abi_550)]
+    assert!(size_of::<UvmGpuConfComputeCaps>() == 4 && align_of::<UvmGpuConfComputeCaps>() == 4);
+    #[cfg(not(any(nv_rs_uvm_abi_550, nv_rs_uvm_abi_620)))]
     assert!(size_of::<UvmGpuConfComputeCaps>() == 2 && align_of::<UvmGpuConfComputeCaps>() == 1);
     #[cfg(nv_rs_uvm_abi_620)]
     assert!(size_of::<UvmGpuConfComputeCaps>() == 3 && align_of::<UvmGpuConfComputeCaps>() == 1);
     #[cfg(nv_rs_uvm_abi_620)]
     assert!(offset_of!(UvmGpuConfComputeCaps, bmsai_enabled) == 2);
-    #[cfg(not(nv_rs_uvm_abi_620))]
+    #[cfg(nv_rs_uvm_abi_550)]
+    {
+        assert!(size_of::<UvmGpuInfo>() == 208 && align_of::<UvmGpuInfo>() == 8);
+        assert!(offset_of!(UvmGpuInfo, max_tpc_per_gpc_count) == 128);
+        assert!(offset_of!(UvmGpuInfo, smc_enabled) == 132);
+        assert!(offset_of!(UvmGpuInfo, smc_user_client_info) == 140);
+        assert!(offset_of!(UvmGpuInfo, gpu_conf_compute_caps) == 148);
+        assert!(offset_of!(UvmGpuInfo, sysmem_link) == 152);
+        assert!(offset_of!(UvmGpuInfo, system_memory_window_start) == 160);
+        assert!(offset_of!(UvmGpuInfo, nvswitch_memory_window_start) == 184);
+        assert!(offset_of!(UvmGpuInfo, egm_peer_id) == 193);
+        assert!(offset_of!(UvmGpuInfo, egm_base_addr) == 200);
+        assert!(size_of::<UvmGpuFbInfo>() == 32 && align_of::<UvmGpuFbInfo>() == 8);
+        assert!(size_of::<UvmGpuP2PCapsParams>() == 36 && align_of::<UvmGpuP2PCapsParams>() == 4);
+        assert!(offset_of!(UvmGpuP2PCapsParams, flags) == 32);
+        assert!(size_of::<UvmGpuAccessCntrConfig>() == 20);
+        assert!(offset_of!(UvmGpuAccessCntrConfig, momc_granularity) == 4);
+        assert!(offset_of!(UvmGpuAccessCntrConfig, mimc_use_limit) == 8);
+        assert!(offset_of!(UvmGpuAccessCntrConfig, momc_use_limit) == 12);
+        assert!(offset_of!(UvmGpuAccessCntrConfig, threshold) == 16);
+    }
+    #[cfg(not(any(nv_rs_uvm_abi_550, nv_rs_uvm_abi_620)))]
     assert!(size_of::<UvmGpuInfo>() == 240 && align_of::<UvmGpuInfo>() == 8);
     #[cfg(nv_rs_uvm_abi_620)]
     assert!(size_of::<UvmGpuInfo>() == 288 && align_of::<UvmGpuInfo>() == 8);
@@ -321,20 +377,30 @@ const _: () = {
     assert!(offset_of!(UvmGpuInfo, host_class) == 0x58);
     assert!(offset_of!(UvmGpuInfo, subdevice_count) == 0x68);
     assert!(offset_of!(UvmGpuInfo, gpc_count) == 0x74);
+    #[cfg(not(nv_rs_uvm_abi_550))]
     assert!(offset_of!(UvmGpuInfo, smc_enabled) == 0x88);
+    #[cfg(not(nv_rs_uvm_abi_550))]
     assert!(offset_of!(UvmGpuInfo, smc_user_client_info) == 0x90);
+    #[cfg(not(nv_rs_uvm_abi_550))]
     assert!(offset_of!(UvmGpuInfo, sysmem_link) == 0x9c);
+    #[cfg(not(nv_rs_uvm_abi_550))]
     assert!(offset_of!(UvmGpuInfo, system_memory_window_start) == 0xa8);
+    #[cfg(not(nv_rs_uvm_abi_550))]
     assert!(offset_of!(UvmGpuInfo, nvswitch_memory_window_start) == 0xc0);
+    #[cfg(not(nv_rs_uvm_abi_550))]
     assert!(offset_of!(UvmGpuInfo, egm_base_addr) == 0xd0);
+    #[cfg(not(nv_rs_uvm_abi_550))]
     assert!(offset_of!(UvmGpuInfo, nvl_direct_connect_memory_window_start) == 0xe8);
 
     assert!(size_of::<UvmGpuCaps>() == 8 && align_of::<UvmGpuCaps>() == 4);
     assert!(offset_of!(UvmGpuCaps, numa_node_id) == 0x4);
 
+    #[cfg(not(nv_rs_uvm_abi_550))]
     assert!(size_of::<UvmGpuFbInfo>() == 64 && align_of::<UvmGpuFbInfo>() == 8);
     assert!(offset_of!(UvmGpuFbInfo, max_vidmem_page_size) == 0x18);
+    #[cfg(not(nv_rs_uvm_abi_550))]
     assert!(offset_of!(UvmGpuFbInfo, static_bar1_start_offset) == 0x28);
+    #[cfg(not(nv_rs_uvm_abi_550))]
     assert!(offset_of!(UvmGpuFbInfo, heap_start) == 0x38);
 
     assert!(size_of::<UvmGpuEccInfo>() == 32 && align_of::<UvmGpuEccInfo>() == 8);
@@ -346,14 +412,16 @@ const _: () = {
     assert!(offset_of!(UvmGpuAddressSpaceInfo, max_subctx_count) == 0x20);
     assert!(offset_of!(UvmGpuAddressSpaceInfo, smc_gpc_count) == 0x2c);
 
-    #[cfg(not(nv_rs_uvm_abi_620))]
+    #[cfg(not(any(nv_rs_uvm_abi_550, nv_rs_uvm_abi_620)))]
     assert!(size_of::<UvmGpuP2PCapsParams>() == 64 && align_of::<UvmGpuP2PCapsParams>() == 8);
     #[cfg(nv_rs_uvm_abi_620)]
     assert!(size_of::<UvmGpuP2PCapsParams>() == 72 && align_of::<UvmGpuP2PCapsParams>() == 8);
     #[cfg(nv_rs_uvm_abi_620)]
     assert!(offset_of!(UvmGpuP2PCapsParams, bar1_pcie_atomics) == 64);
     assert!(offset_of!(UvmGpuP2PCapsParams, p2p_link) == 0x10);
+    #[cfg(not(nv_rs_uvm_abi_550))]
     assert!(offset_of!(UvmGpuP2PCapsParams, bar1_dma_address) == 0x20);
+    #[cfg(not(nv_rs_uvm_abi_550))]
     assert!(offset_of!(UvmGpuP2PCapsParams, bar1_dma_size) == 0x30);
 
     assert!(size_of::<UvmGpuTsgAllocParams>() == 8 && align_of::<UvmGpuTsgAllocParams>() == 4);
@@ -375,6 +443,7 @@ const _: () = {
     assert!(offset_of!(UvmGpuCopyEngineCaps, ce_pce_mask) == 4);
     assert!(size_of::<UvmGpuCopyEnginesCaps>() == 512 && align_of::<UvmGpuCopyEnginesCaps>() == 4);
 
+    #[cfg(not(nv_rs_uvm_abi_550))]
     assert!(size_of::<UvmGpuAccessCntrConfig>() == 8 && align_of::<UvmGpuAccessCntrConfig>() == 4);
     assert!(size_of::<UvmGpuAccessCntrInfo>() == 72 && align_of::<UvmGpuAccessCntrInfo>() == 8);
     assert!(offset_of!(UvmGpuAccessCntrInfo, access_counter_mask) == 48);
@@ -592,6 +661,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(nv_rs_uvm_abi_550))]
     #[test]
     fn all_uvm_interface_offsets_match_580_c_oracle() {
         assert_eq!(offset_of!(UvmGpuInfo, name), 0x0);

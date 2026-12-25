@@ -1410,7 +1410,7 @@ impl<S: PmaStorage> UvmInterfaceRegistry<S> {
             .as_ref()
             .ok_or(NV_ERR_GPU_UUID_NOT_FOUND)?
             .desc;
-        let (host_class, ce_class, compute_class, access_cntr_buffer_count) =
+        let (host_class, ce_class, compute_class, _access_cntr_buffer_count) =
             arch_uvm_classes_for_chip(g.family, g.gpu_arch, g.gpu_implementation);
         Ok(UvmGpuInfo {
             name: g.name,
@@ -1428,12 +1428,18 @@ impl<S: PmaStorage> UvmInterfaceRegistry<S> {
             max_gpc_count: g.max_gpc_count,
             tpc_count: g.tpc_count,
             max_tpc_per_gpc_count: g.max_tpc_per_gpc_count,
-            access_cntr_buffer_count,
+            #[cfg(not(nv_rs_uvm_abi_550))]
+            access_cntr_buffer_count: _access_cntr_buffer_count,
             smc_enabled: 0,
             smc_swizz_id: 0,
             smc_user_client_info: client_info,
             gpu_conf_compute_caps: UvmGpuConfComputeCaps {
+                // UVM_GPU_CONF_COMPUTE_MODE_HCC or _NONE.
+                #[cfg(nv_rs_uvm_abi_550)]
+                mode: if self.conf_computing_enabled { 2 } else { 0 },
+                #[cfg(not(nv_rs_uvm_abi_550))]
                 b_conf_computing_enabled: u8::from(self.conf_computing_enabled),
+                #[cfg(not(nv_rs_uvm_abi_550))]
                 b_key_rotation_enabled: 0,
                 #[cfg(nv_rs_uvm_abi_620)]
                 bmsai_enabled: 0,
@@ -1447,11 +1453,17 @@ impl<S: PmaStorage> UvmInterfaceRegistry<S> {
             egm_enabled: 0,
             egm_peer_id: 0,
             egm_base_addr: 0,
+            #[cfg(not(nv_rs_uvm_abi_550))]
             nvswitch_egm_memory_window_start: 0,
+            #[cfg(not(nv_rs_uvm_abi_550))]
             ats_support: u8::from(self.ats_supported),
+            #[cfg(not(nv_rs_uvm_abi_550))]
             non_pasid_ats_support: 0,
+            #[cfg(not(nv_rs_uvm_abi_550))]
             cdmm_enabled: 0,
+            #[cfg(not(nv_rs_uvm_abi_550))]
             nvl_direct_connect: 0,
+            #[cfg(not(nv_rs_uvm_abi_550))]
             nvl_direct_connect_memory_window_start: 0,
             #[cfg(nv_rs_uvm_abi_620)]
             gpu_arch_is_zero_fb: u8::from(g.is_zero_fb()),
@@ -1482,10 +1494,15 @@ impl<S: PmaStorage> UvmInterfaceRegistry<S> {
                 reserved_heap_size: 0,
                 b_zero_fb: 0,
                 max_vidmem_page_size: 0,
+                #[cfg(not(nv_rs_uvm_abi_550))]
                 b_static_bar1_enabled: 0,
+                #[cfg(not(nv_rs_uvm_abi_550))]
                 b_static_bar1_write_combined: 0,
+                #[cfg(not(nv_rs_uvm_abi_550))]
                 static_bar1_start_offset: 0,
+                #[cfg(not(nv_rs_uvm_abi_550))]
                 static_bar1_size: 0,
+                #[cfg(not(nv_rs_uvm_abi_550))]
                 heap_start: 0,
             });
         }
@@ -1502,10 +1519,15 @@ impl<S: PmaStorage> UvmInterfaceRegistry<S> {
             reserved_heap_size: (g.reserved_fb_bytes / 1024) as u32,
             b_zero_fb: 0,
             max_vidmem_page_size,
+            #[cfg(not(nv_rs_uvm_abi_550))]
             b_static_bar1_enabled: 0,
+            #[cfg(not(nv_rs_uvm_abi_550))]
             b_static_bar1_write_combined: 0,
+            #[cfg(not(nv_rs_uvm_abi_550))]
             static_bar1_start_offset: 0,
+            #[cfg(not(nv_rs_uvm_abi_550))]
             static_bar1_size: 0,
+            #[cfg(not(nv_rs_uvm_abi_550))]
             heap_start: 0,
         })
     }
@@ -4834,6 +4856,7 @@ mod tests {
         assert_eq!(info.host_class, 0xc36f);
         assert_eq!(info.ce_class, 0xc3b5);
         assert_eq!(info.compute_class, 0xc3c0);
+        #[cfg(not(nv_rs_uvm_abi_550))]
         assert_eq!(info.access_cntr_buffer_count, 1);
 
         let fb = reg.get_fb_info(d0).unwrap();
@@ -4946,6 +4969,12 @@ mod tests {
                 ac.access_cntr_buffer_handle,
                 UvmGpuAccessCntrConfig {
                     granularity: 2,
+                    #[cfg(nv_rs_uvm_abi_550)]
+                    momc_granularity: 2,
+                    #[cfg(nv_rs_uvm_abi_550)]
+                    mimc_use_limit: 4,
+                    #[cfg(nv_rs_uvm_abi_550)]
+                    momc_use_limit: 4,
                     threshold: 64,
                 }
             ),
@@ -5288,6 +5317,8 @@ mod tests {
         }
     }
 
+    // The access-counter buffer count is not reported by 550.
+    #[cfg(not(nv_rs_uvm_abi_550))]
     #[test]
     fn get_gpu_info_uses_per_chip_uvm_classes_for_ampere_and_pascal() {
         let mut reg = UvmInterfaceRegistry::new(false, false);

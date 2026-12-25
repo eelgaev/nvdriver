@@ -1,9 +1,9 @@
 ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 include $(ROOT)/version.mk
 include $(ROOT)/utils.mk
-# TARGET_STOCK_ABI=580|620|<release> (or NV_RS_TARGET_STOCK_ABI) selects the stock release the bridge checks conform to.
+# TARGET_STOCK_ABI=550|580|620|<release> (or NV_RS_TARGET_STOCK_ABI) selects the stock release the bridge checks conform to (550: UVM only).
 TARGET_STOCK_ABI_ARG := $(if $(TARGET_STOCK_ABI),--target-stock-abi $(TARGET_STOCK_ABI))
-# NV_RS_UVM_ABI_620 (620 bridge layouts) is derived once in utils.mk from this
+# NV_RS_UVM_ABI_620 and _550 (620 and 550 bridge layouts) are derived once in utils.mk from this
 # same selection plus NV_RS_TARGET_STOCK_ABI, validated by tools/stock_abi.py.
 .PHONY: all modules uvm-bridge modeset-bridge modules_install clean help
 all: modules
@@ -15,7 +15,7 @@ modules:
 		KERNEL_OUTPUT=$(call nv_rs_shell_quote,$(realpath $(KERNEL_OUTPUT))) \
 		python3 tools/check_kernel_module.py
 uvm-bridge: modules
-	$(MAKE) -C $(KERNEL_OUTPUT) $(if $(LLVM),LLVM=$(LLVM)) M=$(ROOT)/kernel-open/uvm_bridge NV_RS_UVM_ABI_620=$(NV_RS_UVM_ABI_620) KBUILD_EXTRA_SYMBOLS=$(ROOT)/kernel-open/Module.symvers modules
+	$(MAKE) -C $(KERNEL_OUTPUT) $(if $(LLVM),LLVM=$(LLVM)) M=$(ROOT)/kernel-open/uvm_bridge NV_RS_UVM_ABI_620=$(NV_RS_UVM_ABI_620) NV_RS_UVM_ABI_550=$(NV_RS_UVM_ABI_550) KBUILD_EXTRA_SYMBOLS=$(ROOT)/kernel-open/Module.symvers modules
 	cd $(ROOT) && python3 tools/check_uvm_symbol_conformance.py $(TARGET_STOCK_ABI_ARG) $(UVM_CONFORMANCE_ARGS)
 # NV_RS_MODESET_RELEASE: release of the stock nvidia-modeset.ko the bridge serves (580.x or a driver profile's).
 # Unset, the target stock ABI decides: a full release is used as given; the 580 major gives REFERENCE_DRIVER_VERSION,
@@ -44,8 +44,9 @@ help:
 	@echo "make modules: build the nvidia_rs kernel module"
 	@echo "make uvm-bridge: build nvidia_rs and the nvidia_rs_uvm_bridge module"
 	@echo "make modeset-bridge [NV_RS_MODESET_RELEASE=615.71.09]: build nvidia_rs and the nvidia_rs_modeset_bridge module"
-	@echo "make uvm-bridge|modeset-bridge TARGET_STOCK_ABI=580|620|<release>: conform to that stock release (default: the installed one); modeset-bridge builds for it unless NV_RS_MODESET_RELEASE is set"
+	@echo "make uvm-bridge|modeset-bridge TARGET_STOCK_ABI=550 (UVM only)|580|620|<release>: conform to that stock release (default: the installed one); modeset-bridge builds for it unless NV_RS_MODESET_RELEASE is set"
 	@echo "make test: run the Rust workspace tests on the host"
+	@echo "make test-550: run the Rust workspace tests and clippy with the 550.54.15 UVM layouts"
 	@echo "make test-620: run the Rust workspace tests and clippy with the 620.73.04 UVM layouts"
 	@echo "make modules_install INSTALL_MOD_PATH=/absolute/staging: stage only"
 	@echo "make clean; override KERNEL_UNAME/KERNEL_SOURCES/KERNEL_OUTPUT as needed"
@@ -59,6 +60,10 @@ RMAPI_CAPTURES ?= $(RMAPI_CAPTURE_DIR)/cuda-compute-exact-allocation-ioctl-paylo
 # Run from repository root so rustup selects the pinned toolchain.
 test:
 	cd $(ROOT) && $(CARGO) test --workspace
+.PHONY: test-550
+test-550:
+	cd $(ROOT) && RUSTFLAGS="--cfg nv_rs_uvm_abi_550" $(CARGO) test --workspace
+	cd $(ROOT) && RUSTFLAGS="--cfg nv_rs_uvm_abi_550" $(CARGO) clippy --workspace --all-targets -- -D warnings
 .PHONY: test-620
 test-620:
 	cd $(ROOT) && RUSTFLAGS="--cfg nv_rs_uvm_abi_620" $(CARGO) test --workspace

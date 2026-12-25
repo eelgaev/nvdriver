@@ -5,13 +5,21 @@
 obj-m += nvidia_rs_uvm_bridge.o
 nvidia_rs_uvm_bridge-y := uvm_bridge.o
 ccflags-y += $(if $(filter 1,$(NV_RS_UVM_ABI_620)),-DNV_RS_UVM_ABI_620=1)
+ccflags-y += $(if $(filter 1,$(NV_RS_UVM_ABI_550)),-DNV_RS_UVM_ABI_550=1)
 # Direct Kbuild invocation bypasses the utils.mk derivation; refuse any
 # value other than 0 or 1 instead of silently building the 580 layouts.
-ifneq ($(NV_RS_UVM_ABI_620),)
-ifneq ($(words $(NV_RS_UVM_ABI_620)),1)
-$(error NV_RS_UVM_ABI_620 must be a single word, 0 or 1, got '$(NV_RS_UVM_ABI_620)')
+define nv_rs_check_abi_flag
+ifneq ($$($(1)),)
+ifneq ($$(words $$($(1))),1)
+$$(error $(1) must be a single word, 0 or 1, got '$$($(1))')
 endif
-ifneq ($(filter-out 0 1,$(NV_RS_UVM_ABI_620)),)
-$(error NV_RS_UVM_ABI_620 must be 0 or 1, got '$(NV_RS_UVM_ABI_620)')
+ifneq ($$(filter-out 0 1,$$($(1))),)
+$$(error $(1) must be 0 or 1, got '$$($(1))')
 endif
+endif
+endef
+$(eval $(call nv_rs_check_abi_flag,NV_RS_UVM_ABI_620))
+$(eval $(call nv_rs_check_abi_flag,NV_RS_UVM_ABI_550))
+ifeq ($(NV_RS_UVM_ABI_620)$(NV_RS_UVM_ABI_550),11)
+$(error NV_RS_UVM_ABI_620 and NV_RS_UVM_ABI_550 exclude each other)
 endif

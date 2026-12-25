@@ -1,8 +1,8 @@
 """Target stock-driver ABI selection shared by the bridge conformance checks.
 
-`--target-stock-abi` / `NV_RS_TARGET_STOCK_ABI` accepts a release major (`580`, `620`) or a
-full release (`620.73.04`).  580.178.04 stays the parity reference (`version.mk`); 620 is
-supported alongside it.  Setting a target makes the exact stock symbol/CRC gate mandatory
+`--target-stock-abi` / `NV_RS_TARGET_STOCK_ABI` accepts a release major (`550`, `580`, `620`) or
+a full release (`620.73.04`).  580.178.04 stays the parity reference (`version.mk`); 620 and, for
+the UVM bridge only, 550 are supported alongside it.  Setting a target makes the exact stock symbol/CRC gate mandatory
 (it is never skipped for a release mismatch) and refuses a stock tree of another release.
 The modeset check also accepts the majors of the compiled-in driver profiles (`modeset_majors`,
 e.g. `615.71.09`); the UVM check keeps `UVM_SYMBOL_COUNT`'s.
@@ -16,7 +16,7 @@ import subprocess
 
 ENV = "NV_RS_TARGET_STOCK_ABI"
 # nvUvmInterface* symbols stock nvidia-uvm.ko imports from nvidia.ko, per release major.
-UVM_SYMBOL_COUNT = {"580": 76, "620": 79}
+UVM_SYMBOL_COUNT = {"550": 71, "580": 76, "620": 79}
 
 
 def target_abi(arg: str | None, majors: Iterable[str] | None = None) -> str | None:
@@ -47,7 +47,7 @@ def modeset_majors(profile_dir: Path) -> frozenset[str]:
     """Release majors the modeset bridge can target: the UVM bridge's, and those of the compiled-in driver profiles
     (`src/nvidia/src/profile/v<major>_<minor>_<patch>.rs`), the releases `kernel-open/modeset_bridge/Kbuild` accepts
     for `NV_RS_MODESET_RELEASE`. The UVM bridge's symbol-count policy (`UVM_SYMBOL_COUNT`) is not widened."""
-    majors = set(UVM_SYMBOL_COUNT)
+    majors = set(UVM_SYMBOL_COUNT) - {"550"}  # no 550 modeset layouts
     for profile in profile_dir.glob("v*.rs"):
         major = profile.stem[1:].split("_")[0]
         if major.isdigit():

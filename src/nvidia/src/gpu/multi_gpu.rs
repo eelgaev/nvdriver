@@ -1,6 +1,7 @@
 //! Multi-GPU P2P topology, NVLink/NVSwitch/C2C fabric routing, and
 //! `UvmGpuP2PCapsParams` builder for NVIDIA 580.178.04 (Maxwell–Blackwell);
-//! the 620.73.04 atomics field is zero-filled under `cfg(nv_rs_uvm_abi_620)`.
+//! the 620.73.04 atomics field is zero-filled under `cfg(nv_rs_uvm_abi_620)`;
+//! 550.54.15 has no BAR1 fields and an `indirectAccess` bit, kept 0.
 //!
 //! Matches `NV0000_MAX_GPUS = 32`, `UVM_LINK_TYPE`, and `UvmGpuP2PCapsParams`
 //! verified against `/usr/src/nvidia-srv-580.178.04/common/inc/nv_uvm_types.h`.
@@ -52,10 +53,14 @@ impl PeerLink {
             p2p_link: self.link_type as u32,
             optimal_nvlink_write_ces: [self.optimal_write_ce_a, self.optimal_write_ce_b],
             total_link_line_rate_mbps: self.total_line_rate_mbps,
+            #[cfg(not(nv_rs_uvm_abi_550))]
             bar1_dma_address: self.bar1_dma_addr,
+            #[cfg(not(nv_rs_uvm_abi_550))]
             bar1_dma_size: self.bar1_dma_size,
             #[cfg(nv_rs_uvm_abi_620)]
             bar1_pcie_atomics: [0; 2],
+            #[cfg(nv_rs_uvm_abi_550)]
+            flags: 0,
         }
     }
 }

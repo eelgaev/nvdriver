@@ -172,7 +172,18 @@ static struct nv_rs_bridge_chan g_bridge_chans[NV_RS_BRIDGE_MAX_CHANNELS];
 static atomic_t g_pbdma_poll_active = ATOMIC_INIT(0);
 static struct UvmOpsUvmEvents g_uvm_ops;
 static atomic_t g_uvm_ops_valid = ATOMIC_INIT(0);
-/* Stock UVM ABI learned at registration: -1 unseen, 0 = 580, 1 = 620.
+/* The nv_rs_uvm_iface_abi_word() value this bridge is built for. A 550 and a 580
+ * consumer register the same way, so g_consumer_abi cannot tell them apart; the
+ * symbol CRCs do, as nvidia-uvm is built against this bridge's Module.symvers. */
+#if defined(NV_RS_UVM_ABI_620)
+#define NV_RS_BRIDGE_ABI 1
+#elif defined(NV_RS_UVM_ABI_550)
+#define NV_RS_BRIDGE_ABI 2
+#else
+#define NV_RS_BRIDGE_ABI 0
+#endif
+
+/* Stock UVM ABI learned at registration: -1 unseen, 0 = 580 or 550, 1 = 620.
  * A 620 bridge does not export the two registration functions that only R580
  * stock imports, so the module loader refuses a 580 consumer there.
  * RegisterUvmEvents exists only in R620 stock, so seeing it is conclusive
@@ -189,11 +200,8 @@ static atomic_t g_consumer_abi = ATOMIC_INIT(-1);
 static bool bridge_consumer_abi_ok(const char *op)
 {
 	const int consumer_abi = atomic_read(&g_consumer_abi);
-#ifdef NV_RS_UVM_ABI_620
-	const int bridge_abi = 1;
-#else
-	const int bridge_abi = 0;
-#endif
+	const int bridge_abi = NV_RS_BRIDGE_ABI == 1;
+
 	if (consumer_abi >= 0 && consumer_abi != bridge_abi) {
 		pr_err("nv_rs_uvm_bridge: %s refused: stock UVM ABI %d, bridge ABI %d; load the matching pair\n",
 		       op, consumer_abi, bridge_abi);
@@ -542,6 +550,13 @@ static void bridge_chan_handoff_retiring(void)
 
 static inline u64 h2u(const void *p) { return (u64)(uintptr_t)p; }
 static inline void *u2h(u64 v) { return (void *)(uintptr_t)v; }
+
+/* 550 declares the access-counter configuration without const. */
+#ifdef NV_RS_UVM_ABI_550
+#define NV_RS_ACCESS_CNTR_CONST
+#else
+#define NV_RS_ACCESS_CNTR_CONST const
+#endif
 
 #include "uvm_bridge_exports.h"
 
@@ -1142,9 +1157,16 @@ NV_STATUS nvUvmInterfaceSetPageDirectory(uvmGpuAddressSpaceHandle vaSpace,
 					 NvU64 physAddress,
 					 unsigned numEntries,
 					 NvBool bVidMemAperture,
-					 NvU32 pasid,
-					 NvU64 *dmaAddress)
+					 NvU32 pasid
+#ifndef NV_RS_UVM_ABI_550
+					 , NvU64 *dmaAddress
+#endif
+					 )
 {
+#ifdef NV_RS_UVM_ABI_550
+	NvU64 dma_unused = 0;
+	NvU64 *const dmaAddress = &dma_unused;
+#endif
 	NV_STATUS st = nv_rs_uvm_iface_set_page_directory(h2u(vaSpace), physAddress, numEntries,
 							  !!bVidMemAperture, pasid, dmaAddress);
 
@@ -1281,7 +1303,7 @@ EXPORT_SYMBOL(nvUvmInterfaceInitAccessCntrInfo);
 
 NV_STATUS nvUvmInterfaceEnableAccessCntr(uvmGpuDeviceHandle device,
 					 UvmGpuAccessCntrInfo *pAccessCntrInfo,
-					 const UvmGpuAccessCntrConfig *pAccessCntrConfig)
+					 NV_RS_ACCESS_CNTR_CONST UvmGpuAccessCntrConfig *pAccessCntrConfig)
 {
 	if (!pAccessCntrInfo || !pAccessCntrConfig)
 		return NV_ERR_INVALID_ARGUMENT;
@@ -1443,8 +1465,10 @@ NV_STATUS nvUvmInterfaceRegisterUvmEvents(struct UvmEventsLinux *importedEvents)
 	ops.isrTopHalf = importedEvents->isrTopHalf;
 	ops.suspend = importedEvents->suspend;
 	ops.resume = importedEvents->resume;
+#ifndef NV_RS_UVM_ABI_550
 	ops.drainP2P = importedEvents->drainP2P;
 	ops.resumeP2P = importedEvents->resumeP2P;
+#endif
 	st = bridge_register_uvm_callbacks(&ops, 1);
 	if (st == NV_OK)
 		g_uvm_events_registered = true;
@@ -1505,7 +1529,9 @@ NV_STATUS nvUvmInterfaceGetExternalAllocPtes(uvmGpuAddressSpaceHandle vaSpace,
 		gpuExternalMappingInfo->numWrittenPtes = num_written;
 		gpuExternalMappingInfo->numRemainingPtes = num_remaining;
 		gpuExternalMappingInfo->pteSize = sizeof(NvU64);
+#ifndef NV_RS_UVM_ABI_550
 		gpuExternalMappingInfo->bNeedL2InvalidateAtUnmap = 0;
+#endif
 	}
 	UVM_TRACE("GetExternalAllocPtes(vas=0x%llx, dup=0x%x, off=0x%llx, sz=0x%llx) -> st=0x%x w=%llu r=%llu",
 		  h2u(vaSpace), hDupedMemory, offset, size, st, num_written, num_remaining);
@@ -1673,7 +1699,9 @@ NV_STATUS nvUvmInterfaceGetChannelResourcePtes(uvmGpuAddressSpaceHandle vaSpace,
 		externalMappingInfo->numWrittenPtes = num_written;
 		externalMappingInfo->numRemainingPtes = num_remaining;
 		externalMappingInfo->pteSize = sizeof(NvU64);
+#ifndef NV_RS_UVM_ABI_550
 		externalMappingInfo->bNeedL2InvalidateAtUnmap = 0;
+#endif
 	}
 	UVM_TRACE("GetChannelResourcePtes(vas=0x%llx, desc=0x%llx, off=0x%llx, sz=0x%llx) -> st=0x%x w=%llu r=%llu",
 		  h2u(vaSpace), h2u(resourceDescriptor), offset, size, st, num_written, num_remaining);
@@ -1824,14 +1852,18 @@ NV_STATUS nvUvmInterfaceCslDecrypt(UvmCslContext *uvmCslContext,
 				   NvU32 bufferSize,
 				   NvU8 const *inputBuffer,
 				   UvmCslIv const *decryptIv,
+#ifndef NV_RS_UVM_ABI_550
 				   NvU32 keyRotationId,
+#endif
 				   NvU8 *outputBuffer,
 				   NvU8 const *addAuthData,
 				   NvU32 addAuthDataSize,
 				   NvU8 const *authTagBuffer)
 {
 	(void)decryptIv;
+#ifndef NV_RS_UVM_ABI_550
 	(void)keyRotationId;
+#endif
 	(void)addAuthData;
 	(void)addAuthDataSize;
 	(void)authTagBuffer;
@@ -1974,11 +2006,7 @@ static void __exit nv_rs_uvm_bridge_exit(void)
 
 static int __init nv_rs_uvm_bridge_init(void)
 {
-#ifdef NV_RS_UVM_ABI_620
-	const u32 bridge_abi = 1;
-#else
-	const u32 bridge_abi = 0;
-#endif
+	const u32 bridge_abi = NV_RS_BRIDGE_ABI;
 	const u32 core_abi = nv_rs_uvm_iface_abi_word();
 
 	if (bridge_abi != core_abi) {

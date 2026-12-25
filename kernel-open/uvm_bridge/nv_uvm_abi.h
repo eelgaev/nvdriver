@@ -129,6 +129,38 @@ typedef enum {
 	UVM_VIRT_MODE_COUNT = 4,
 } UVM_VIRT_MODE;
 
+/* 550 names these enums and their values UvmRmGpu*. The names are part of the
+ * symbol CRCs of the functions that take a UvmGpuExternalMappingInfo. */
+#ifdef NV_RS_UVM_ABI_550
+#define UvmGpuMappingTypeDefault UvmRmGpuMappingTypeDefault
+#define UvmGpuMappingTypeReadWriteAtomic UvmRmGpuMappingTypeReadWriteAtomic
+#define UvmGpuMappingTypeReadWrite UvmRmGpuMappingTypeReadWrite
+#define UvmGpuMappingTypeReadOnly UvmRmGpuMappingTypeReadOnly
+#define UvmGpuMappingTypeCount UvmRmGpuMappingTypeCount
+#define UvmGpuMappingType UvmRmGpuMappingType
+#define UvmGpuCachingTypeDefault UvmRmGpuCachingTypeDefault
+#define UvmGpuCachingTypeForceUncached UvmRmGpuCachingTypeForceUncached
+#define UvmGpuCachingTypeForceCached UvmRmGpuCachingTypeForceCached
+#define UvmGpuCachingTypeCount UvmRmGpuCachingTypeCount
+#define UvmGpuCachingType UvmRmGpuCachingType
+#define UvmGpuFormatTypeDefault UvmRmGpuFormatTypeDefault
+#define UvmGpuFormatTypeBlockLinear UvmRmGpuFormatTypeBlockLinear
+#define UvmGpuFormatTypeCount UvmRmGpuFormatTypeCount
+#define UvmGpuFormatType UvmRmGpuFormatType
+#define UvmGpuFormatElementBitsDefault UvmRmGpuFormatElementBitsDefault
+#define UvmGpuFormatElementBits8 UvmRmGpuFormatElementBits8
+#define UvmGpuFormatElementBits16 UvmRmGpuFormatElementBits16
+#define UvmGpuFormatElementBits32 UvmRmGpuFormatElementBits32
+#define UvmGpuFormatElementBits64 UvmRmGpuFormatElementBits64
+#define UvmGpuFormatElementBits128 UvmRmGpuFormatElementBits128
+#define UvmGpuFormatElementBitsCount UvmRmGpuFormatElementBitsCount
+#define UvmGpuFormatElementBits UvmRmGpuFormatElementBits
+#define UvmGpuCompressionTypeDefault UvmRmGpuCompressionTypeDefault
+#define UvmGpuCompressionTypeEnabledNoPlc UvmRmGpuCompressionTypeEnabledNoPlc
+#define UvmGpuCompressionTypeCount UvmRmGpuCompressionTypeCount
+#define UvmGpuCompressionType UvmRmGpuCompressionType
+#endif
+
 typedef enum {
 	UvmGpuMappingTypeDefault = 0,
 	UvmGpuMappingTypeReadWriteAtomic = 1,
@@ -275,7 +307,9 @@ typedef struct UvmGpuChannelInfo_tag {
 	unsigned           numGpFifoEntries;
 	unsigned           channelClassNum;
 	NvNotification    *errorNotifier;
+#ifndef NV_RS_UVM_ABI_550
 	NvNotification    *keyRotationNotifier;
+#endif
 	NvU32              hwRunlistId;
 	NvU32              hwChannelId;
 	volatile unsigned *dummyBar1Mapping;
@@ -319,7 +353,9 @@ typedef struct {
 	NvBool sysmem:1;
 	NvBool nvlinkP2p:1;
 	NvBool p2p:1;
+#ifndef NV_RS_UVM_ABI_550
 	NvBool secure:1;
+#endif
 #ifdef NV_RS_UVM_ABI_620
 	NvBool scrub:1;
 #endif
@@ -337,7 +373,9 @@ typedef enum {
 	UVM_LINK_TYPE_NVLINK_2,
 	UVM_LINK_TYPE_NVLINK_3,
 	UVM_LINK_TYPE_NVLINK_4,
+#ifndef NV_RS_UVM_ABI_550
 	UVM_LINK_TYPE_NVLINK_5,
+#endif
 	UVM_LINK_TYPE_C2C,
 } UVM_LINK_TYPE;
 
@@ -380,7 +418,9 @@ typedef struct UvmGpuExternalMappingInfo_tag {
 	NvU64 numWrittenPtes;
 	NvU64 numRemainingPtes;
 	NvU32 pteSize;
+#ifndef NV_RS_UVM_ABI_550
 	NvBool bNeedL2InvalidateAtUnmap;
+#endif
 } UvmGpuExternalMappingInfo;
 
 typedef struct UvmGpuExternalPhysAddrInfo_tag {
@@ -398,8 +438,12 @@ typedef struct UvmGpuP2PCapsParams_tag {
 	NvU32 p2pLink;
 	NvU32 optimalNvlinkWriteCEs[2];
 	NvU32 totalLinkLineRateMBps;
+#ifdef NV_RS_UVM_ABI_550
+	NvU32 indirectAccess:1;
+#else
 	NvU64 bar1DmaAddress[2];
 	NvU64 bar1DmaSize[2];
+#endif
 #ifdef NV_RS_UVM_ABI_620
 	NvBool bar1PcieAtomics[2];
 #endif
@@ -422,9 +466,22 @@ typedef struct UvmGpuClientInfo_tag {
 	NvHandle hSmcPartRef;
 } UvmGpuClientInfo;
 
+#ifdef NV_RS_UVM_ABI_550
+typedef enum {
+	UVM_GPU_CONF_COMPUTE_MODE_NONE,
+	UVM_GPU_CONF_COMPUTE_MODE_APM,
+	UVM_GPU_CONF_COMPUTE_MODE_HCC,
+	UVM_GPU_CONF_COMPUTE_MODE_COUNT
+} UvmGpuConfComputeMode;
+#endif
+
 typedef struct UvmGpuConfComputeCaps_tag {
+#ifdef NV_RS_UVM_ABI_550
+	UvmGpuConfComputeMode mode;
+#else
 	NvBool bConfComputingEnabled;
 	NvBool bKeyRotationEnabled;
+#endif
 #ifdef NV_RS_UVM_ABI_620
 	NvBool bmsaiEnabled;
 #endif
@@ -447,7 +504,9 @@ typedef struct UvmGpuInfo_tag {
 	NvU32 maxGpcCount;
 	NvU32 tpcCount;
 	NvU32 maxTpcPerGpcCount;
+#ifndef NV_RS_UVM_ABI_550
 	NvU32 accessCntrBufferCount;
+#endif
 	NvBool smcEnabled;
 	NvU32 smcSwizzId;
 	UvmGpuClientInfo smcUserClientInfo;
@@ -461,12 +520,14 @@ typedef struct UvmGpuInfo_tag {
 	NvBool egmEnabled;
 	NvU8 egmPeerId;
 	NvU64 egmBaseAddr;
+#ifndef NV_RS_UVM_ABI_550
 	NvU64 nvswitchEgmMemoryWindowStart;
 	NvBool atsSupport;
 	NvBool nonPasidAtsSupport;
 	NvBool cdmmEnabled;
 	NvBool nvlDirectConnect;
 	NvU64 nvlDirectConnectMemoryWindowStart;
+#endif
 #ifdef NV_RS_UVM_ABI_620
 	NvBool gpuArchIsZeroFb;
 	struct {
@@ -485,11 +546,13 @@ typedef struct UvmGpuFbInfo_tag {
 	NvU32 reservedHeapSize;
 	NvBool bZeroFb;
 	NvU64 maxVidmemPageSize;
+#ifndef NV_RS_UVM_ABI_550
 	NvBool bStaticBar1Enabled;
 	NvBool bStaticBar1WriteCombined;
 	NvU64 staticBar1StartOffset;
 	NvU64 staticBar1Size;
 	NvU32 heapStart;
+#endif
 } UvmGpuFbInfo;
 
 typedef struct UvmGpuEccInfo_tag {
@@ -532,8 +595,10 @@ struct UvmOpsUvmEvents {
 	uvmEventStartDevice_t startDevice;
 	uvmEventStopDevice_t  stopDevice;
 	uvmEventIsrTopHalf_t  isrTopHalf;
+#ifndef NV_RS_UVM_ABI_550
 	uvmEventDrainP2P_t    drainP2P;
 	uvmEventResumeP2P_t   resumeP2P;
+#endif
 };
 
 #define UVM_CSL_SIGN_AUTH_TAG_SIZE_BYTES 32
@@ -606,7 +671,14 @@ typedef struct UvmGpuAccessCntrInfo_tag {
 } UvmGpuAccessCntrInfo;
 
 typedef struct UvmGpuAccessCntrConfig_tag {
+#ifdef NV_RS_UVM_ABI_550
+	NvU32 mimcGranularity;
+	NvU32 momcGranularity;
+	NvU32 mimcUseLimit;
+	NvU32 momcUseLimit;
+#else
 	NvU32 granularity;
+#endif
 	NvU32 threshold;
 } UvmGpuAccessCntrConfig;
 

@@ -63,7 +63,8 @@ def parse_elf_symbols(
     open_ko = uncompressed_ko if uncompressed_ko_fn is None else uncompressed_ko_fn
     with open_ko(path) as ko:
         for line in exec_fn("readelf", "-sW", str(ko)).splitlines():
-            parts = line.split()
+            # ppc64 ELFv2 functions carry an extra "[<localentry>: 8]" column.
+            parts = re.sub(r"\[<localentry>: \d+\]", "", line).split()
             if len(parts) < 8 or not parts[0].endswith(":"):
                 continue
             bind, ndx, name = parts[4], parts[6], parts[7]

@@ -16,7 +16,9 @@ By default the stock modules are the ones installed on the host
 (`modinfo -n nvidia-uvm` / `modinfo -n nvidia`).  `--stock-uvm-ko` and
 `--stock-nvidia-ko` (or the `NV_RS_STOCK_UVM_KO` / `NV_RS_STOCK_NVIDIA_KO`
 environment variables) point the comparison at a stock build tree instead, so the
-same check can run against a locally built stock module set.
+same check can run against a locally built stock module set.  `--stock-uvm-crcs` takes
+the output of `modprobe --dump-modversions nvidia-uvm.ko` from the machine the bridge is
+built for, so a cross build can run the check without a copy of the stock modules.
 """
 from __future__ import annotations
 
@@ -240,6 +242,18 @@ def stock_module(explicit: str | None, env: str, module: str) -> Path:
     return stock_abi.stock_module(explicit, env, module, run=run, find_tool=find_tool)
 
 
+def parse_crc_listing(text: str) -> dict[str, str]:
+    """The nvUvmInterface* lines of a `modprobe --dump-modversions` listing."""
+    crcs = {}
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) == 2 and fields[1].startswith("nvUvmInterface"):
+            crcs[fields[1]] = f"0x{int(fields[0], 16):08x}"
+    if not crcs:
+        raise SystemExit("ERROR: --stock-uvm-crcs has no nvUvmInterface* lines")
+    return crcs
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -251,13 +265,18 @@ def main() -> int:
         help="stock nvidia.ko that provides the interface (default: modinfo -n nvidia)",
     )
     parser.add_argument(
+        "--stock-uvm-crcs",
+        help="file with the output of `modprobe --dump-modversions` for the stock nvidia-uvm.ko; "
+             "replaces both stock modules and needs --target-stock-abi",
+    )
+    parser.add_argument(
         "--report",
         help="report path (default: reports/uvm-symbol-conformance.json)",
     )
     parser.add_argument(
         "--target-stock-abi",
         help=(
-            "stock release to conform to: 580, 620 or a full release such as 620.73.04 "
+            "stock release to conform to: 550, 580, 620 or a full release such as 620.73.04 "
             f"(default: ${stock_abi.ENV}); makes the exact gate mandatory"
         ),
     )
@@ -266,7 +285,7 @@ def main() -> int:
         type=int,
         help=(
             "number of required nvUvmInterface* symbols the stock tree must import "
-            "(default: 76 for 580, 79 for 620)"
+            "(default: 71 for 550, 76 for 580, 79 for 620)"
         ),
     )
     parser.add_argument(
@@ -294,18 +313,31 @@ def main() -> int:
             print(f"ERROR: missing build artifact: {p}", file=sys.stderr)
             return 2
 
-    modinfo_bin = find_tool("modinfo")
-    stock_uvm_ko = stock_module(args.stock_uvm_ko, "NV_RS_STOCK_UVM_KO", "nvidia-uvm")
-    stock_nv_ko = stock_module(
-        args.stock_nvidia_ko, "NV_RS_STOCK_NVIDIA_KO", "nvidia"
-    )
-    for p in (stock_uvm_ko, stock_nv_ko):
-        if not p.exists():
-            print(f"ERROR: missing stock module: {p}", file=sys.stderr)
-            return 2
     reference_version = read_reference_driver_version()
-    stock_nvidia_version = run(modinfo_bin, "-F", "version", str(stock_nv_ko)).strip()
-    stock_abi.require_stock_release(target, stock_nvidia_version)
+    if args.stock_uvm_crcs:
+        if target is None or args.stock_uvm_ko or args.stock_nvidia_ko:
+            print("ERROR: --stock-uvm-crcs needs --target-stock-abi and no stock modules", file=sys.stderr)
+            return 2
+        stock_uvm_ko = stock_nv_ko = Path(args.stock_uvm_crcs)
+        stock_uvm_crcs = parse_crc_listing(stock_uvm_ko.read_text())
+        stock_uvm_und = stock_nv_def = set(stock_uvm_crcs)
+        stock_nvidia_version = target
+    else:
+        modinfo_bin = find_tool("modinfo")
+        stock_uvm_ko = stock_module(args.stock_uvm_ko, "NV_RS_STOCK_UVM_KO", "nvidia-uvm")
+        stock_nv_ko = stock_module(
+            args.stock_nvidia_ko, "NV_RS_STOCK_NVIDIA_KO", "nvidia"
+        )
+        for p in (stock_uvm_ko, stock_nv_ko):
+            if not p.exists():
+                print(f"ERROR: missing stock module: {p}", file=sys.stderr)
+                return 2
+        stock_nvidia_version = run(modinfo_bin, "-F", "version", str(stock_nv_ko)).strip()
+        stock_abi.require_stock_release(target, stock_nvidia_version)
+        _, stock_uvm_und = parse_elf_symbols(stock_uvm_ko)
+        stock_nv_def, _ = parse_elf_symbols(stock_nv_ko)
+
+        stock_uvm_crcs = parse_modversions(stock_uvm_ko)
     strict_conformance = (
         target is not None
         or os.environ.get("NV_RS_STRICT_CONFORMANCE") == "1"
@@ -321,10 +353,6 @@ def main() -> int:
         and stock_nvidia_version != reference_version
     )
 
-    _, stock_uvm_und = parse_elf_symbols(stock_uvm_ko)
-    stock_nv_def, _ = parse_elf_symbols(stock_nv_ko)
-
-    stock_uvm_crcs = parse_modversions(stock_uvm_ko)
     bridge_symvers = parse_symvers(BRIDGE_SYMVERS)
     bridge_def, bridge_und = parse_elf_symbols(BRIDGE_KO)
     bridge_modvers = parse_modversions(BRIDGE_KO)

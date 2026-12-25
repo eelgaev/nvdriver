@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stderr
+from contextlib import nullcontext, redirect_stderr
 from pathlib import Path
 from unittest import mock
 
@@ -137,7 +137,7 @@ class TestSymbolConformance(unittest.TestCase):
                     stock_abi.target_abi(bad, majors)
             with self.assertRaises(SystemExit):
                 stock_abi.target_abi("615.71.09")
-        self.assertEqual(set(stock_abi.UVM_SYMBOL_COUNT), {"580", "620"})
+        self.assertEqual(set(stock_abi.UVM_SYMBOL_COUNT), {"550", "580", "620"})
 
     def test_target_abi_release_match_and_symbol_count(self) -> None:
         self.assertTrue(stock_abi.matches("620", "620.73.04"))
@@ -149,7 +149,21 @@ class TestSymbolConformance(unittest.TestCase):
             stock_abi.require_stock_release("620", "580.178.04")
         self.assertEqual(stock_abi.uvm_symbol_count(None), 76)
         self.assertEqual(stock_abi.uvm_symbol_count("580.178.04"), 76)
+        self.assertEqual(stock_abi.uvm_symbol_count("550.54.15"), 71)
         self.assertEqual(stock_abi.uvm_symbol_count("620.73.04"), 79)
+
+    def test_ppc64_local_entry_column_is_not_a_symbol_name(self) -> None:
+        out = ("   644: 0000000000003c5c   268 FUNC    GLOBAL DEFAULT [<localentry>: 8]     4 exported\n"
+               "   645: 0000000000000000     0 NOTYPE  GLOBAL DEFAULT  UND imported\n")
+        defined, undefined = bridge_modversions.parse_elf_symbols(
+            Path("x.ko"), run_fn=lambda *a: out, uncompressed_ko_fn=nullcontext)
+        self.assertEqual((defined, undefined), ({"exported"}, {"imported"}))
+
+    def test_crc_listing_keeps_only_the_interface_symbols(self) -> None:
+        listing = "0x1c8c9094\tpnv_npu2_init_context\n0x7b23607e\tnvUvmInterfaceDisableAccessCntr\n"
+        self.assertEqual(uvm_check.parse_crc_listing(listing), {"nvUvmInterfaceDisableAccessCntr": "0x7b23607e"})
+        with self.assertRaises(SystemExit):
+            uvm_check.parse_crc_listing("0x1c8c9094\tpnv_npu2_init_context\n")
 
     def test_main_refuses_a_stock_tree_of_another_release(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

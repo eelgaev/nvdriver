@@ -1012,7 +1012,8 @@ fn dma_addressable_limit_for_bits(bits: u32) -> Option<u64> {
 }
 
 /// ABI word shared with the kernel bridge: 1 when this core was built with
-/// the 620.73.04 UVM layouts (cfg `nv_rs_uvm_abi_620`), else 0. The bridge
+/// the 620.73.04 UVM layouts (cfg `nv_rs_uvm_abi_620`), 2 with the 550.54.15 ones
+/// (cfg `nv_rs_uvm_abi_550`), else 0. The bridge
 /// refuses to load on a mismatch, so a core rebuilt at one ABI can never be
 /// paired with a bridge built at the other.
 #[unsafe(no_mangle)]
@@ -1020,6 +1021,8 @@ fn dma_addressable_limit_for_bits(bits: u32) -> Option<u64> {
 pub extern "C" fn nv_rs_uvm_iface_abi_word() -> u32 {
     if cfg!(nv_rs_uvm_abi_620) {
         1
+    } else if cfg!(nv_rs_uvm_abi_550) {
+        2
     } else {
         0
     }

@@ -62,15 +62,16 @@ class KernelMakeFlagsTests(unittest.TestCase):
         shutil.copytree(ROOT / "src/nvidia/src/profile", self.root / "src/nvidia/src/profile")
         probe = self.root / "probe.mk"
         probe.write_text(f"ROOT := {self.root}\ninclude $(ROOT)/utils.mk\n"
-                         "word:;@echo $(NV_RS_UVM_ABI_620)\n")
+                         "word:;@echo $(NV_RS_UVM_ABI_620) $(NV_RS_UVM_ABI_550)\n")
 
         def word(target, name="TARGET_STOCK_ABI"):
             return subprocess.run(["make", "-s", "-f", str(probe), "word"], cwd=self.root,
                                   env=dict(self.env, **{name: target}), capture_output=True, text=True)
 
         # 615 and 621 are driver profiles only the modeset bridge serves: no UVM layouts, no parse error.
-        for target, expected in (("", "0"), ("580", "0"), ("620", "1"), ("620.73.04", "1"),
-                                 ("615", "none"), ("615.71.09", "none"), ("621.73.03", "none")):
+        for target, expected in (("", "0 0"), ("580", "0 0"), ("620", "1 0"), ("620.73.04", "1 0"),
+                                 ("550", "0 1"), ("550.54.15", "0 1"),
+                                 ("615", "none 0"), ("615.71.09", "none 0"), ("621.73.03", "none 0")):
             for name in ("TARGET_STOCK_ABI", "NV_RS_TARGET_STOCK_ABI"):
                 with self.subTest(target=target, name=name):
                     proc = word(target, name)
