@@ -402,6 +402,30 @@ pub extern "C" fn nv_rs_page_size_supported(page_size: usize, power: bool, devic
     nv_rs_core::hardware::page_size_supported(page_size, power, device)
 }
 
+/// `header` and `link_word` are the words at 0 and 12 of an NVLink device's vendor capability.
+///
+/// # Safety
+/// The last three pointers are writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_npu_link_parse(
+    header: u32,
+    link_word: u32,
+    link: *mut u8,
+    gpu_found: *mut bool,
+    dl_out_of_reset: *mut bool,
+) -> bool {
+    let Some(info) = nv_rs_core::gpu::npu2::LinkInfo::parse(header, link_word) else {
+        return false;
+    };
+    // SAFETY: the caller passes writable pointers.
+    unsafe {
+        *link = info.link;
+        *gpu_found = info.gpu_found;
+        *dl_out_of_reset = info.dl_out_of_reset;
+    }
+    true
+}
+
 /// CPU manager startup precedes PCI registration; shutdown follows all owner
 /// queues. Failed shutdown retains its resources and must prevent module unload.
 #[unsafe(no_mangle)]

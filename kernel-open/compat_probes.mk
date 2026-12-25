@@ -249,3 +249,7 @@ endif
 ifeq ($(shell grep -qsw 'NR_KERNEL_MISC_RECLAIMABLE' $(srctree)/include/linux/mmzone.h && grep -qsw 'mod_node_page_state' $(srctree)/include/linux/vmstat.h && grep -qsw 'mod_node_page_state' $(objtree)/Module.symvers && echo y),y)
 ccflags-y += -DNV_RS_HAVE_KERNEL_MISC_RECLAIMABLE
 endif
+# The NVLink devices of a POWER9. Mainline dropped them in 5.13; a kernel may carry them, also as a module.
+ifeq ($(shell grep -qs 'pnv_pci_get_npu_dev' $(srctree)/arch/powerpc/include/asm/pci.h && grep -qsw 'pnv_pci_get_npu_dev' $(objtree)/Module.symvers && echo y),y)
+ccflags-$(CONFIG_PPC_POWERNV) += -DNV_RS_HAVE_PNV_NPU
+endif

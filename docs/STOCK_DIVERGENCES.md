@@ -2956,3 +2956,21 @@ a new entry starts at SD-26.
 - **Suspect it when**: nvidia-uvm cannot register a GPU and `uvm_channel_pushbuffer_loc=vid` is set. The default is `sys`.
 - **Code**: `src/nvidia/src/uvm/interface_dispatch.rs` (`memory_cpu_map`, comment `stock divergence SD-192`).
 - **Status**: open.
+
+### SD-193: NVLink to a POWER9 CPU stays off, and ATS with it
+
+- **Stock**: 550.54.15 trains the links between a V100-SXM2 and a POWER9, reaches system memory over them and shares
+  the CPU's page tables with the GPU (ATS).
+- **nvdriver**: the PCI probe logs the links it finds and that it does not use them. It refuses the GPU when one of
+  them is out of reset, that is, when another driver has used it since boot. Every NVLink stays off on POWER, between
+  GPUs too, whatever `nvlink=` says. System memory goes over PCIe. ATS is refused.
+- **Why**: no public source gives the GPU's link credits towards the POWER9, its hub setting for system memory over
+  NVLink, or the data-link writes between the firmware's link procedures. nvdriver's NVLink bring-up takes every link
+  for a link to a GPU, so it must not run where some lead to the CPU.
+- **Stock's likely reason**: not applicable.
+- **Suspect it when**: copies between CPU and GPU, or between GPUs, run at PCIe speed on such a machine, or CUDA reports
+  no access to pageable memory.
+- **Code**: `kernel-open/nvidia/npu_adapter.c`, `kernel-open/nvidia/gpu_owner.c` (`nv_rs_nvlink_enabled`, comment
+  `stock divergence SD-193`). The protocol of the link procedures is in `src/nvidia/src/gpu/npu2.rs`, tested against a
+  simulated device only.
+- **Status**: open.

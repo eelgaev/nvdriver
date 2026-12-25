@@ -23,6 +23,7 @@
 #include "platform_driver.h"
 #include "sriov_reveal.h"
 #include "gpu_owner.h"
+#include "npu_adapter.h"
 #include "rmapi_node.h"
 #include "hwmon_adapter.h"
 #include "acpi_power_adapter.h"
@@ -231,6 +232,8 @@ static int nv_rs_probe(struct pci_dev *pdev, const struct pci_device_id *id)
         dev_info(&pdev->dev, "nvdriver: ignoring probe of SR-IOV virtual function\n");
         return -ENODEV;
     }
+    error = nv_rs_npu_check(pdev);
+    if (error) return error;
     error = nv_rs_pci_open(pdev, &lease);
     if (error) return error;
     nv_rs_sriov_maybe_unhide_msix(pdev);

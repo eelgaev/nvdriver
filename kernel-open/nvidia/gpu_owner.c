@@ -791,7 +791,9 @@ void nv_rs_pmgr_power_log(u32 gpu_id, u32 load_st, u32 poll_st, u32 ch0_mw, u32 
 static bool nvlink = true;
 module_param(nvlink, bool, 0444);
 MODULE_PARM_DESC(nvlink, "Automatically bring up GV100 NVLink 2.0 (MINION + AN0 discovery + ACTIVE + HSHUB) on all NVLink GPUs (default: 1)");
-bool nv_rs_nvlink_enabled(void) { return nvlink; }
+/* stock divergence SD-193: the bring-up takes every link for a link to a GPU, so it must not run where some lead to
+ * the CPU. */
+bool nv_rs_nvlink_enabled(void) { return nvlink && !IS_ENABLED(CONFIG_PPC64); }
 static bool gsp_sleep_selftest;
 module_param(gsp_sleep_selftest, bool, 0444);
 MODULE_PARM_DESC(gsp_sleep_selftest, "Development only: after each boot GSP-RM saves itself as for a sleep and boots again from there (GB20x, 580; default: 0)");
