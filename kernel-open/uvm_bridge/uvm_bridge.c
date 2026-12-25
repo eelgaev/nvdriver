@@ -59,7 +59,7 @@ extern u32 nv_rs_uvm_iface_toggle_prefetch_faults(u64 device, bool enable);
 extern void nv_rs_uvm_iface_report_fatal_error(u32 error);
 extern u32 nv_rs_uvm_iface_init_access_cntr_info(u64 device, void *out_info);
 extern u32 nv_rs_uvm_iface_destroy_access_cntr_info(u64 device, u32 handle);
-extern u32 nv_rs_uvm_iface_enable_access_cntr(u64 device, u32 handle, const void *config);
+extern u32 nv_rs_uvm_iface_enable_access_cntr(u64 device, u32 handle);
 extern u32 nv_rs_uvm_iface_disable_access_cntr(u64 device, u32 handle);
 extern u32 nv_rs_uvm_iface_flush_replayable_fault_buffer(u64 device);
 extern u32 nv_rs_uvm_iface_has_pending_non_replayable_faults(u64 device, bool *out_pending);
@@ -76,8 +76,8 @@ extern u32 nv_rs_uvm_iface_release_channel(u64 retained_channel);
 extern u32 nv_rs_uvm_iface_paging_channels_map(u64 src_va_space, u64 src_address, u64 device, u64 *dst_address_out);
 extern u32 nv_rs_uvm_iface_paging_channels_unmap(u64 src_va_space, u64 device);
 extern u32 nv_rs_uvm_iface_paging_channel_push_stream(u64 channel, const u8 *method_stream, size_t method_stream_size);
-extern u32 nv_rs_uvm_iface_report_non_replayable_fault(u64 device);
-extern u32 nv_rs_uvm_iface_get_non_replayable_faults(u64 device, u32 *count_out);
+extern u32 nv_rs_uvm_iface_report_non_replayable_fault(u64 device, const void *packet);
+extern u32 nv_rs_uvm_iface_get_non_replayable_faults(u64 device, void *buffer, u32 *count_out);
 extern u32 nv_rs_uvm_iface_get_pma_object(u64 device, u64 *pma_out);
 extern u32 nv_rs_uvm_iface_pma_register_eviction_callbacks(size_t cookie);
 extern void nv_rs_uvm_iface_pma_unregister_eviction_callbacks(void);
@@ -127,6 +127,8 @@ struct nv_rs_bridge_gpu {
 	u32 refcount;
 	NvProcessorUuid uuid;
 	u64 bar0_vaddr;
+	/* RM's GV100 non-replayable fault queue is on (InitFaultInfo .. DestroyFaultInfo) */
+	bool non_replayable;
 	u32 last_pi0[16];
 };
 
@@ -281,6 +283,28 @@ static void bridge_handle_map_del(struct nv_rs_bridge_handle_gpu *tbl, int cap, 
 	mutex_unlock(&g_bridge_lock);
 }
 
+#define NV_RS_FAULT_QUEUE0_GET 0x100e2c
+#define NV_RS_FAULT_QUEUE0_PUT 0x100e30
+#define NV_RS_FAULT_QUEUE_PTR  0x000fffffu
+
+/* The GV100 non-replayable fault queue holds packets. Any context: two register reads, no lock. */
+static bool bridge_non_replayable_pending(const void __iomem *bar0)
+{
+	u32 get = readl(bar0 + NV_RS_FAULT_QUEUE0_GET);
+	u32 put = readl(bar0 + NV_RS_FAULT_QUEUE0_PUT);
+
+	return get != U32_MAX && put != U32_MAX && ((get ^ put) & NV_RS_FAULT_QUEUE_PTR) != 0;
+}
+
+static void bridge_gpu_set_non_replayable(int gpu_idx, bool on)
+{
+	if (gpu_idx < 0 || gpu_idx >= MAX_BRIDGE_GPUS)
+		return;
+	mutex_lock(&g_bridge_lock);
+	g_bridge_gpus[gpu_idx].non_replayable = on;
+	mutex_unlock(&g_bridge_lock);
+}
+
 static void bridge_gpu_set_bar0(int gpu_idx, u64 bar0_vaddr)
 {
 	bool start_poll = false;
@@ -302,6 +326,7 @@ static void bridge_gpu_set_bar0(int gpu_idx, u64 bar0_vaddr)
 static struct {
 	NvProcessorUuid uuid;
 	u64 bar0;
+	bool non_replayable;
 	int idx;
 } g_pbdma_poll_active_gpus[MAX_BRIDGE_GPUS];
 
@@ -319,6 +344,7 @@ static void bridge_pbdma_poll_fn(struct work_struct *w)
 		if (g_bridge_gpus[k].registered && g_bridge_gpus[k].bar0_vaddr != 0) {
 			g_pbdma_poll_active_gpus[count].uuid = g_bridge_gpus[k].uuid;
 			g_pbdma_poll_active_gpus[count].bar0 = g_bridge_gpus[k].bar0_vaddr;
+			g_pbdma_poll_active_gpus[count].non_replayable = g_bridge_gpus[k].non_replayable;
 			g_pbdma_poll_active_gpus[count].idx = k;
 			count++;
 		}
@@ -359,17 +385,20 @@ static void bridge_pbdma_poll_fn(struct work_struct *w)
 				}
 			}
 		}
-		/* Dispatch GV100 replayable MMU page fault notifications to stock nvidia-uvm.ko's
+		/* Dispatch GV100 MMU page fault notifications to stock nvidia-uvm.ko's
 		 * registered isrTopHalf callback whenever fault buffer GET != PUT or the replayable
-		 * fault interrupt bit (0x08000000 in 0x100a20) is asserted. */
+		 * fault interrupt bit (0x08000000 in 0x100a20) is asserted, or the non-replayable queue
+		 * holds packets. */
 		if (atomic_read(&g_uvm_ops_valid)) {
 			smp_rmb();
 			if (g_uvm_ops.isrTopHalf) {
 				u32 fget = readl(b + 0x100e40);
 				u32 fput = readl(b + 0x100e44);
 				u32 pmc_mmu = readl(b + 0x100a20);
-				if (fget != U32_MAX && fput != U32_MAX && pmc_mmu != U32_MAX &&
-				    (fget != fput || (pmc_mmu & 0x08000000u))) {
+				if ((fget != U32_MAX && fput != U32_MAX && pmc_mmu != U32_MAX &&
+				     (fget != fput || (pmc_mmu & 0x08000000u))) ||
+				    (g_pbdma_poll_active_gpus[k].non_replayable &&
+				     bridge_non_replayable_pending(b))) {
 					g_uvm_ops.isrTopHalf(&g_pbdma_poll_active_gpus[k].uuid);
 				}
 			}
@@ -1280,7 +1309,10 @@ NV_STATUS nvUvmInterfaceInitFaultInfo(uvmGpuDeviceHandle device, UvmGpuFaultInfo
 			pFaultInfo->replayable.pPmcIntrEnClear = (volatile NvU32 *)(bar0 + 0x100a34);
 			pFaultInfo->replayable.pPrefetchCtrl = (volatile NvU32 *)(bar0 + 0x100cf8);
 			pFaultInfo->replayable.replayableFaultMask = 0x08000000U;
-			pFaultInfo->nonReplayable.pFaultBufferPut = (volatile NvU32 *)(bar0 + 0x100e30);
+			pFaultInfo->nonReplayable.pFaultBufferPut =
+				(volatile NvU32 *)(bar0 + NV_RS_FAULT_QUEUE0_PUT);
+			/* only the native GV100 path has a ring_cpu, and with it a queue 0 */
+			bridge_gpu_set_non_replayable(gpu_idx, ring_cpu != 0);
 		}
 		pFaultInfo->replayable.bufferAddress = (void *)(uintptr_t)ring_cpu;
 		pFaultInfo->replayable.bufferSize = rep_sz;
@@ -1305,17 +1337,23 @@ NV_STATUS nvUvmInterfaceEnableAccessCntr(uvmGpuDeviceHandle device,
 					 UvmGpuAccessCntrInfo *pAccessCntrInfo,
 					 NV_RS_ACCESS_CNTR_CONST UvmGpuAccessCntrConfig *pAccessCntrConfig)
 {
+	NV_STATUS st;
+
 	if (!pAccessCntrInfo || !pAccessCntrConfig)
 		return NV_ERR_INVALID_ARGUMENT;
-	return nv_rs_uvm_iface_enable_access_cntr(h2u(device),
-						  pAccessCntrInfo->accessCntrBufferHandle,
-						  pAccessCntrConfig);
+	st = nv_rs_uvm_iface_enable_access_cntr(h2u(device),
+						pAccessCntrInfo->accessCntrBufferHandle);
+	if (st == NV_ERR_NOT_SUPPORTED)
+		pr_err_ratelimited("uvm_bridge: access counters are not implemented. Load nvidia-uvm with access counter migration off (550: uvm_perf_access_counter_mimc_migration_enable=0 uvm_perf_access_counter_momc_migration_enable=0)\n");
+	return st;
 }
 EXPORT_SYMBOL(nvUvmInterfaceEnableAccessCntr);
 
 NV_STATUS nvUvmInterfaceDestroyFaultInfo(uvmGpuDeviceHandle device, UvmGpuFaultInfo *pFaultInfo)
 {
 	(void)pFaultInfo;
+	bridge_gpu_set_non_replayable(bridge_handle_map_get(g_bridge_devs, NV_RS_BRIDGE_MAX_DEVS,
+							    h2u(device)), false);
 	return nv_rs_uvm_iface_destroy_fault_info(h2u(device));
 }
 EXPORT_SYMBOL(nvUvmInterfaceDestroyFaultInfo);
@@ -1329,8 +1367,15 @@ NV_STATUS nvUvmInterfaceHasPendingNonReplayableFaults(UvmGpuFaultInfo *pFaultInf
 	if (!pFaultInfo || !hasPendingFaults)
 		return NV_ERR_INVALID_ARGUMENT;
 	st = nv_rs_uvm_iface_has_pending_non_replayable_faults(h2u(pFaultInfo->pDevice), &pending);
-	if (st == NV_OK)
+	if (st == NV_OK) {
+		/* bufferAddress: see InitFaultInfo, set only with the native GV100 queues. The top
+		 * half calls this with interrupts off. */
+		if (pFaultInfo->replayable.bufferAddress && pFaultInfo->nonReplayable.pFaultBufferPut)
+			pending = bridge_non_replayable_pending(
+				(const void __iomem *)((uintptr_t)pFaultInfo->nonReplayable.pFaultBufferPut -
+						       NV_RS_FAULT_QUEUE0_PUT));
 		*hasPendingFaults = pending ? 1 : 0;
+	}
 	return st;
 }
 EXPORT_SYMBOL(nvUvmInterfaceHasPendingNonReplayableFaults);
@@ -1339,10 +1384,9 @@ NV_STATUS nvUvmInterfaceGetNonReplayableFaults(UvmGpuFaultInfo *pFaultInfo,
 					       void *pFaultBuffer,
 					       NvU32 *numFaults)
 {
-	(void)pFaultBuffer;
-	if (!pFaultInfo || !numFaults)
+	if (!pFaultInfo || !pFaultBuffer || !numFaults)
 		return NV_ERR_INVALID_ARGUMENT;
-	return nv_rs_uvm_iface_get_non_replayable_faults(h2u(pFaultInfo->pDevice), numFaults);
+	return nv_rs_uvm_iface_get_non_replayable_faults(h2u(pFaultInfo->pDevice), pFaultBuffer, numFaults);
 }
 EXPORT_SYMBOL(nvUvmInterfaceGetNonReplayableFaults);
 
@@ -1711,8 +1755,9 @@ EXPORT_SYMBOL(nvUvmInterfaceGetChannelResourcePtes);
 
 NV_STATUS nvUvmInterfaceReportNonReplayableFault(uvmGpuDeviceHandle device, const void *pFaultPacket)
 {
-	(void)pFaultPacket;
-	return nv_rs_uvm_iface_report_non_replayable_fault(h2u(device));
+	if (!pFaultPacket)
+		return NV_ERR_INVALID_ARGUMENT;
+	return nv_rs_uvm_iface_report_non_replayable_fault(h2u(device), pFaultPacket);
 }
 EXPORT_SYMBOL(nvUvmInterfaceReportNonReplayableFault);
 

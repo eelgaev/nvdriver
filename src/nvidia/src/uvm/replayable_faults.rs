@@ -248,29 +248,7 @@ pub fn enable_replayable_fault_buffer(
     max_entries: u32,
     enable_hub_intr: bool,
 ) -> Result<u32, NvStatus> {
-    if (phys_addr & 0xfff) != 0 || max_entries == 0 || max_entries > PTR_MASK {
-        return Err(NvStatus::INVALID_ARGUMENT);
-    }
-    // 1. Ensure disabled before reprogramming base address and size.
-    io.write32(FAULT_BUFFER_SIZE, 0)?;
-    let _ = io.read32(FAULT_BUFFER_SIZE)?;
-
-    // 2. Physical coherent volatile sysmem ring base.
-    let lo = ((phys_addr as u32) & 0xffff_f000)
-        | LO_ADDR_MODE_PHYSICAL
-        | LO_PHYS_APERTURE_SYS_COH
-        | LO_PHYS_VOL;
-    let hi = (phys_addr >> 32) as u32;
-    io.write32(FAULT_BUFFER_LO, lo)?;
-    io.write32(FAULT_BUFFER_HI, hi)?;
-
-    // 3. Reset GET pointer and clear any latched overflow/corrupt flags.
-    write_get(io, 0, true)?;
-
-    // 4. Enable with explicit entry count (SET_DEFAULT = 0).
-    let size_val = (max_entries & PTR_MASK) | SIZE_OVERFLOW_INTR_ENABLE | SIZE_ENABLE;
-    io.write32(FAULT_BUFFER_SIZE, size_val)?;
-    let readback = io.read32(FAULT_BUFFER_SIZE)?;
+    let readback = enable_fault_buffer(io, FAULT_BUFFER_REPLAYABLE_INDEX, phys_addr, max_entries)?;
 
     // 5. Optionally enable HUB replayable fault interrupt routing to NV_PMC_INTR_0 bit 9.
     if enable_hub_intr {
@@ -280,17 +258,71 @@ pub fn enable_replayable_fault_buffer(
     Ok(readback)
 }
 
+/// Register offset of `register` (a queue 1 constant above) in fault buffer `queue`.
+const fn queue_register(register: u32, queue: u32) -> u32 {
+    register - FAULT_BUFFER_STRIDE * (FAULT_BUFFER_REPLAYABLE_INDEX - queue)
+}
+
+/// Steps 1 to 4 of [`enable_replayable_fault_buffer`] for either fault buffer (`0` or `1`).
+/// Returns the `SIZE` readback.
+pub fn enable_fault_buffer(
+    io: &mut impl RegisterIo,
+    queue: u32,
+    phys_addr: u64,
+    max_entries: u32,
+) -> Result<u32, NvStatus> {
+    if queue > FAULT_BUFFER_REPLAYABLE_INDEX {
+        return Err(NvStatus::INVALID_ARGUMENT);
+    }
+    let size = queue_register(FAULT_BUFFER_SIZE, queue);
+    if (phys_addr & 0xfff) != 0 || max_entries == 0 || max_entries > PTR_MASK {
+        return Err(NvStatus::INVALID_ARGUMENT);
+    }
+    // 1. Ensure disabled before reprogramming base address and size.
+    io.write32(size, 0)?;
+    let _ = io.read32(size)?;
+
+    // 2. Physical coherent volatile sysmem ring base.
+    let lo = ((phys_addr as u32) & 0xffff_f000)
+        | LO_ADDR_MODE_PHYSICAL
+        | LO_PHYS_APERTURE_SYS_COH
+        | LO_PHYS_VOL;
+    let hi = (phys_addr >> 32) as u32;
+    io.write32(queue_register(FAULT_BUFFER_LO, queue), lo)?;
+    io.write32(queue_register(FAULT_BUFFER_HI, queue), hi)?;
+
+    // 3. Reset GET pointer and clear any latched overflow/corrupt flags.
+    write_queue_get(io, queue, 0, true)?;
+
+    // 4. Enable with explicit entry count (SET_DEFAULT = 0).
+    let size_val = (max_entries & PTR_MASK) | SIZE_OVERFLOW_INTR_ENABLE | SIZE_ENABLE;
+    io.write32(size, size_val)?;
+    io.read32(size)
+}
+
+/// Turns fault buffer `queue` off. The `SIZE` readback orders the write before the caller frees
+/// the ring.
+pub fn disable_fault_buffer(io: &mut impl RegisterIo, queue: u32) -> Result<(), NvStatus> {
+    let size = queue_register(FAULT_BUFFER_SIZE, queue);
+    io.write32(size, 0)?;
+    let _ = io.read32(size)?;
+    Ok(())
+}
+
 /// Disables the GV100 hardware replayable fault buffer (`queue 1`) and masks its HUB interrupt.
 pub fn disable_replayable_fault_buffer(io: &mut impl RegisterIo) -> Result<(), NvStatus> {
     io.write32(HUB_INTR_EN_CLEAR, HUB_INTR_REPLAYABLE)?;
-    io.write32(FAULT_BUFFER_SIZE, 0)?;
-    let _ = io.read32(FAULT_BUFFER_SIZE)?;
-    Ok(())
+    disable_fault_buffer(io, FAULT_BUFFER_REPLAYABLE_INDEX)
 }
 
 /// Reads `NV_PFB_PRI_MMU_FAULT_BUFFER_PUT(1)` (`0x100e44`).
 pub fn read_put(io: &mut impl RegisterIo) -> Result<PutStatus, NvStatus> {
-    let raw = io.read32(FAULT_BUFFER_PUT)?;
+    read_queue_put(io, FAULT_BUFFER_REPLAYABLE_INDEX)
+}
+
+/// [`read_put`] for either fault buffer.
+pub fn read_queue_put(io: &mut impl RegisterIo, queue: u32) -> Result<PutStatus, NvStatus> {
+    let raw = io.read32(queue_register(FAULT_BUFFER_PUT, queue))?;
     Ok(PutStatus {
         index: raw & PTR_MASK,
         getptr_corrupted: (raw & PUT_GETPTR_CORRUPTED) != 0,
@@ -309,13 +341,21 @@ pub fn read_get(io: &mut impl RegisterIo) -> Result<u32, NvStatus> {
 /// 2. If `clear_flags` is true, write `index | GETPTR_CORRUPTED_CLEAR | OVERFLOW_CLEAR`
 ///    so clearing overflow cannot race with an arriving fault on the same cycle.
 pub fn write_get(io: &mut impl RegisterIo, index: u32, clear_flags: bool) -> Result<(), NvStatus> {
+    write_queue_get(io, FAULT_BUFFER_REPLAYABLE_INDEX, index, clear_flags)
+}
+
+/// [`write_get`] for either fault buffer.
+pub fn write_queue_get(
+    io: &mut impl RegisterIo,
+    queue: u32,
+    index: u32,
+    clear_flags: bool,
+) -> Result<(), NvStatus> {
     let ptr = index & PTR_MASK;
-    io.write32(FAULT_BUFFER_GET, ptr)?;
+    let get = queue_register(FAULT_BUFFER_GET, queue);
+    io.write32(get, ptr)?;
     if clear_flags {
-        io.write32(
-            FAULT_BUFFER_GET,
-            ptr | GET_GETPTR_CORRUPTED_CLEAR | GET_OVERFLOW_CLEAR,
-        )?;
+        io.write32(get, ptr | GET_GETPTR_CORRUPTED_CLEAR | GET_OVERFLOW_CLEAR)?;
     }
     Ok(())
 }

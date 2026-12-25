@@ -12,12 +12,11 @@ use crate::gpu::multi_gpu::PeerLink;
 use crate::rmapi::gpu::{gv100_ce_caps, CeState, GpuFacts};
 use crate::rmapi::{memory::heapsort_by_key, status};
 use crate::uvm::interface_abi::{
-    arch_uvm_classes_for_chip, ce_cap_bits, UvmGpuAccessCntrConfig, UvmGpuAccessCntrInfo,
-    UvmGpuAddressSpaceInfo, UvmGpuAllocInfo, UvmGpuCaps, UvmGpuChannelAllocParams,
-    UvmGpuClientInfo, UvmGpuConfComputeCaps, UvmGpuCopyEngineCaps, UvmGpuCopyEnginesCaps,
-    UvmGpuEccInfo, UvmGpuFbInfo, UvmGpuInfo, UvmGpuNvlinkInfo, UvmGpuP2PCapsParams,
-    UvmGpuPagingChannelAllocParams, UvmGpuTsgAllocParams, UvmLinkType, UvmPlatformInfo,
-    UVM_GPU_NAME_LENGTH,
+    arch_uvm_classes_for_chip, ce_cap_bits, UvmGpuAccessCntrInfo, UvmGpuAddressSpaceInfo,
+    UvmGpuAllocInfo, UvmGpuCaps, UvmGpuChannelAllocParams, UvmGpuClientInfo, UvmGpuConfComputeCaps,
+    UvmGpuCopyEngineCaps, UvmGpuCopyEnginesCaps, UvmGpuEccInfo, UvmGpuFbInfo, UvmGpuInfo,
+    UvmGpuNvlinkInfo, UvmGpuP2PCapsParams, UvmGpuPagingChannelAllocParams, UvmGpuTsgAllocParams,
+    UvmLinkType, UvmPlatformInfo, UVM_GPU_NAME_LENGTH,
 };
 use core::num::NonZeroU64;
 use core::ptr;
@@ -44,6 +43,8 @@ pub const MAX_UVM_PAGING_CHANNELS: usize = 32;
 pub const MAX_UVM_ALLOCS: usize = 1024;
 const SYSMEM_RETIRE_ATTEMPTS_PER_PASS: usize = 2;
 pub const MAX_UVM_ACCESS_CNTRS: usize = 32;
+/// Size of the idle access-counter buffer stock UVM is shown.
+pub const ACCESS_CNTR_BUFFER_BYTES: usize = 16 * 1024;
 pub const MAX_UVM_ACCESS_BITS_BUFS: usize = 32;
 pub const UVM_ACCESS_BITS_WORDS: usize = 64;
 pub const UVM_ACCESS_BITS_DUMP_MODE_AGGREGATE: u32 = 0;
@@ -865,9 +866,6 @@ impl MemoryAllocSlot {
 struct AccessCntrSlot {
     handle: u32,
     device_handle: u64,
-    enabled: bool,
-    granularity: u32,
-    threshold: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -1021,6 +1019,8 @@ struct RetainedChannelSlot {
     stopped: bool,
     bound_resources: u32,
     work_submit_token: u32,
+    /// Instance block address in video memory, 0 when RM did not give one.
+    instance: u64,
 }
 
 #[allow(dead_code)]
@@ -2582,6 +2582,10 @@ impl<S: PmaStorage> UvmInterfaceRegistry<S> {
     }
 
     /// `nvUvmInterfaceInitAccessCntrInfo` (`nv_uvm_interface.c:912-932`).
+    ///
+    /// Stock UVM always asks for this and gives up the whole GPU when it fails, but uses the
+    /// pointers only after [`Self::enable_access_cntr`]. That one refuses, so the caller fills
+    /// them with idle memory of its own instead of registers.
     pub fn init_access_cntr_info(&mut self, device: u64) -> Result<UvmGpuAccessCntrInfo, NvStatus> {
         let g = *self.device_gpu(device)?;
         let (_, _, _, count) =
@@ -2595,9 +2599,6 @@ impl<S: PmaStorage> UvmInterfaceRegistry<S> {
                 *slot = Some(AccessCntrSlot {
                     handle,
                     device_handle: device,
-                    enabled: false,
-                    granularity: 0,
-                    threshold: 0,
                 });
                 return Ok(UvmGpuAccessCntrInfo {
                     access_cntr_buffer_get: ptr::null_mut(),
@@ -2608,7 +2609,7 @@ impl<S: PmaStorage> UvmInterfaceRegistry<S> {
                     hub_intr_en_clear: ptr::null_mut(),
                     access_counter_mask: 1,
                     buffer_address: ptr::null_mut(),
-                    buffer_size: 16 * 1024,
+                    buffer_size: ACCESS_CNTR_BUFFER_BYTES as u32,
                     access_cntr_buffer_handle: handle,
                 });
             }
@@ -2624,32 +2625,34 @@ impl<S: PmaStorage> UvmInterfaceRegistry<S> {
     }
 
     /// `nvUvmInterfaceEnableAccessCntr` (`nv_uvm_interface.c:934-954`).
-    pub fn enable_access_cntr(
-        &mut self,
-        device: u64,
-        handle: u32,
-        config: UvmGpuAccessCntrConfig,
-    ) -> NvStatus {
-        for slot in self.access_cntrs.iter_mut().flatten() {
-            if slot.device_handle == device && slot.handle == handle {
-                slot.enabled = true;
-                slot.granularity = config.granularity;
-                slot.threshold = config.threshold;
-                return NvStatus::OK;
-            }
+    ///
+    /// Not implemented (stock divergence SD-191): nothing programs a notification buffer, so a caller told OK would wait
+    /// for notifications that never come.
+    pub fn enable_access_cntr(&self, device: u64, handle: u32) -> NvStatus {
+        if self
+            .access_cntrs
+            .iter()
+            .flatten()
+            .any(|c| c.device_handle == device && c.handle == handle)
+        {
+            NV_ERR_NOT_SUPPORTED
+        } else {
+            NV_ERR_INVALID_OBJECT_HANDLE
         }
-        NV_ERR_INVALID_OBJECT_HANDLE
     }
 
     /// `nvUvmInterfaceDisableAccessCntr` (`nv_uvm_interface.c:1035-1048`).
     pub fn disable_access_cntr(&mut self, device: u64, handle: u32) -> NvStatus {
-        for slot in self.access_cntrs.iter_mut().flatten() {
-            if slot.device_handle == device && slot.handle == handle {
-                slot.enabled = false;
-                return NvStatus::OK;
-            }
+        if self
+            .access_cntrs
+            .iter()
+            .flatten()
+            .any(|c| c.device_handle == device && c.handle == handle)
+        {
+            NvStatus::OK
+        } else {
+            NV_ERR_INVALID_OBJECT_HANDLE
         }
-        NV_ERR_INVALID_OBJECT_HANDLE
     }
 
     /// `nvUvmInterfaceFlushReplayableFaultBuffer` (`nv_uvm_interface.c:990-1003`).
@@ -2658,12 +2661,6 @@ impl<S: PmaStorage> UvmInterfaceRegistry<S> {
             Ok(_) => NvStatus::OK,
             Err(e) => e,
         }
-    }
-
-    /// `nvUvmInterfaceHasPendingNonReplayableFaults` (`nv_uvm_interface.c:970-988`).
-    pub fn has_pending_non_replayable_faults(&self, device: u64) -> Result<bool, NvStatus> {
-        let _ = self.device_gpu(device)?;
-        Ok(false)
     }
 
     /// `nvUvmInterfaceServiceDeviceInterruptsRM` (`nv_uvm_interface.c:674-690`).
@@ -2947,11 +2944,32 @@ impl<S: PmaStorage> UvmInterfaceRegistry<S> {
                     stopped: false,
                     bound_resources: 0,
                     work_submit_token: 0,
+                    instance: 0,
                 });
                 return Ok(handle);
             }
         }
         Err(NV_ERR_INSUFFICIENT_RESOURCES)
+    }
+
+    /// Records where RM put the instance block of a channel stock UVM just retained.
+    pub fn set_retained_channel_instance(&mut self, retained_channel: u64, instance: u64) {
+        for slot in self.retained_channels.iter_mut().flatten() {
+            if slot.handle == retained_channel {
+                slot.instance = instance;
+            }
+        }
+    }
+
+    /// Whether stock UVM holds a retained channel with this instance block on the device.
+    pub fn device_retains_instance(&self, device: u64, instance: u64) -> bool {
+        instance != 0
+            && self.retained_channels.iter().flatten().any(|c| {
+                c.instance == instance
+                    && self
+                        .address_space_slot(c.va_space_handle)
+                        .is_some_and(|vas| vas.device_handle == device)
+            })
     }
 
     /// `nvUvmInterfaceBindChannelResources` (`nv_uvm_interface.c:1401-1419`).
@@ -3063,20 +3081,6 @@ impl<S: PmaStorage> UvmInterfaceRegistry<S> {
         } else {
             NV_ERR_INVALID_OBJECT_HANDLE
         }
-    }
-
-    /// `nvUvmInterfaceReportNonReplayableFault` (`nv_uvm_interface.c:1467-1478`).
-    pub fn report_non_replayable_fault(&self, device: u64) -> NvStatus {
-        match self.device_gpu(device) {
-            Ok(_) => NvStatus::OK,
-            Err(e) => e,
-        }
-    }
-
-    /// `nvUvmInterfaceGetNonReplayableFaults` (`nv_uvm_interface.c:965-969`).
-    pub fn get_non_replayable_faults(&self, device: u64) -> Result<u32, NvStatus> {
-        let _ = self.device_gpu(device)?;
-        Ok(0)
     }
 
     /// `nvUvmInterfaceGetPmaObject` (`nv_uvm_interface.c:400-418`).
@@ -3641,6 +3645,30 @@ impl<S: PmaStorage> UvmInterfaceRegistry<S> {
             }
         }
         n
+    }
+
+    /// The non-replayable ring RM enabled for the device decides how much stock UVM copies.
+    pub fn set_non_replayable_buffer_size(&mut self, device: u64, bytes: u32) {
+        for slot in self.fault_infos.iter_mut().flatten() {
+            if slot.device_handle == device {
+                slot.non_replayable_buffer_size = bytes;
+            }
+        }
+    }
+
+    /// Whether stock UVM holds the device's fault buffers.
+    pub fn holds_fault_info(&self, device: u64) -> bool {
+        self.fault_infos
+            .iter()
+            .flatten()
+            .any(|f| f.device_handle == device)
+    }
+
+    /// `(gpu_id, bar0_vaddr)` when the native GV100 path owns this device's fault buffers.
+    pub fn native_fault_buffers(&self, device: u64) -> Option<(u32, usize)> {
+        let g = self.device_gpu(device).ok()?;
+        (g.family == ArchFamily::Volta && g.fault_ring_cpu != 0 && g.bar0_vaddr != 0)
+            .then_some((g.gpu_id, g.bar0_vaddr))
     }
 
     /// `nvUvmInterfaceDestroyFaultInfo` (`nv_uvm_interface.c:956-968`).
@@ -4964,21 +4992,12 @@ mod tests {
         let ac = reg.init_access_cntr_info(d0).unwrap();
         assert_eq!(ac.buffer_size, 16 * 1024);
         assert_eq!(
-            reg.enable_access_cntr(
-                d0,
-                ac.access_cntr_buffer_handle,
-                UvmGpuAccessCntrConfig {
-                    granularity: 2,
-                    #[cfg(nv_rs_uvm_abi_550)]
-                    momc_granularity: 2,
-                    #[cfg(nv_rs_uvm_abi_550)]
-                    mimc_use_limit: 4,
-                    #[cfg(nv_rs_uvm_abi_550)]
-                    momc_use_limit: 4,
-                    threshold: 64,
-                }
-            ),
-            NvStatus::OK
+            reg.enable_access_cntr(d0, ac.access_cntr_buffer_handle),
+            NV_ERR_NOT_SUPPORTED
+        );
+        assert_eq!(
+            reg.enable_access_cntr(d0, ac.access_cntr_buffer_handle + 1),
+            NV_ERR_INVALID_OBJECT_HANDLE
         );
         assert_eq!(
             reg.disable_access_cntr(d0, ac.access_cntr_buffer_handle),
@@ -4989,7 +5008,6 @@ mod tests {
             NvStatus::OK
         );
         assert_eq!(reg.flush_replayable_fault_buffer(d0), NvStatus::OK);
-        assert_eq!(reg.has_pending_non_replayable_faults(d0), Ok(false));
         assert_eq!(reg.service_device_interrupts_rm(d0), NvStatus::OK);
 
         // DupAddressSpace, DupAllocation, DupMemory/FreeDupedHandle, CpuMap/Unmap,
@@ -5032,9 +5050,15 @@ mod tests {
         let rch = reg
             .retain_channel(vas, 0xc1d0_0001, 0xaaaa_0001, BridgeOwner::default())
             .unwrap();
+        assert!(!reg.device_retains_instance(d0, 0));
+        reg.set_retained_channel_instance(rch, 0x12_3000);
+        assert!(reg.device_retains_instance(d0, 0x12_3000));
+        assert!(!reg.device_retains_instance(d0, 0x12_4000));
+        assert!(!reg.device_retains_instance(d0 + 1, 0x12_3000));
         assert_eq!(reg.bind_channel_resources(rch, 4), NvStatus::OK);
         assert_eq!(reg.stop_channel(rch, true), NvStatus::OK);
         assert_eq!(reg.release_channel(rch), NvStatus::OK);
+        assert!(!reg.device_retains_instance(d0, 0x12_3000));
         let pch2 = reg
             .paging_channel_allocate(d0, UvmGpuPagingChannelAllocParams { engine_index: 1 })
             .unwrap();
@@ -5045,14 +5069,14 @@ mod tests {
         );
         assert_eq!(reg.paging_channels_unmap(vas, d0), NvStatus::OK);
         assert_eq!(reg.paging_channel_destroy(pch2), NvStatus::OK);
-        assert_eq!(reg.report_non_replayable_fault(d0), NvStatus::OK);
-        assert_eq!(reg.get_non_replayable_faults(d0), Ok(0));
         assert_eq!(reg.get_pma_object(d0), Ok(d0));
         assert_eq!(reg.pma_register_eviction_callbacks(0x1234), NvStatus::OK);
         reg.pma_unregister_eviction_callbacks();
 
         // FaultInfo, ExternalAllocPtes/PhysAddrs, ChannelResourcePtes, PMA pages, CSL (non-CC).
         assert_eq!(reg.init_fault_info(d0), Ok((64 * 1024, 16 * 1024)));
+        assert!(reg.holds_fault_info(d0));
+        assert_eq!(reg.native_fault_buffers(d0), None);
         assert_eq!(reg.destroy_fault_info(d0), NvStatus::OK);
         let dm2 = reg
             .dup_memory(d0, 0xc1d0_0001, 0xfeed_0002, BridgeOwner::default(), 0)

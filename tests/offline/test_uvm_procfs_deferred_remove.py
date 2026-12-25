@@ -262,6 +262,7 @@ static int unregister_module_notifier(struct notifier_block *nb)
 }
 static void sysfs_remove_link(struct kobject *dir, const char *name) { (void)dir; (void)name; }
 static void nv_rs_uvm_fault_poll_shutdown(void) {}
+static void nv_rs_uvm_channel_fault_shutdown(void) {}
 struct miscdevice { int unused; };
 static struct miscdevice nv_rs_uvm_device;
 static void misc_deregister(struct miscdevice *dev) { assert(dev == &nv_rs_uvm_device); }

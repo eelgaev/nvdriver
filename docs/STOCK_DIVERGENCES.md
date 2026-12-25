@@ -2928,3 +2928,19 @@ a new entry starts at SD-26.
   more than 87381 entries.
 - **Code:** `src/nvidia/src/rmapi/gpu.rs` (`powergating_parameter_list`, comment `stock divergence SD-166`).
 - **Status:** open.
+
+### SD-191: the UVM bridge refuses to enable access counters
+
+- **Stock**: `nvUvmInterfaceInitAccessCntrInfo` and `nvUvmInterfaceEnableAccessCntr` (`nv_uvm_interface.c`) hand
+  nvidia-uvm the notification buffer and its registers, and RM programs them.
+- **nvdriver**: Init succeeds and gives idle memory in place of the registers and the buffer. Enable returns
+  NOT_SUPPORTED and logs the module parameter that turns the feature off.
+- **Why**: nothing here programs a notification buffer, and NVIDIA's open GV100 manuals do not describe its registers.
+  nvidia-uvm gives up the whole GPU when Init fails, but touches the pointers only after Enable. Before, Enable said OK
+  and the pointers were NULL.
+- **Stock's likely reason**: not applicable.
+- **Suspect it when**: a program cannot register a GPU with nvidia-uvm on a system with ATS, where 550.54.15 turns
+  access counter migration on by default. Load it with `uvm_perf_access_counter_mimc_migration_enable=0
+  uvm_perf_access_counter_momc_migration_enable=0`.
+- **Code**: `src/nvidia/src/uvm/interface_dispatch.rs` (`enable_access_cntr`, comment `stock divergence SD-191`).
+- **Status**: open.

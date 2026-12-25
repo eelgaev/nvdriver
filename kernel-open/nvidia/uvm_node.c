@@ -9,6 +9,8 @@
 #include <linux/file.h>
 #include <linux/fs.h>
 #include <linux/fs_struct.h>
+#include <linux/io.h>
+#include <linux/kfifo.h>
 #include <linux/log2.h>
 #include <linux/memcontrol.h>
 #include <linux/miscdevice.h>
@@ -315,6 +317,10 @@ u64 nv_rs_uvm_cpu_to_dma(u32 gpu_id, void *cpu_ptr);
 void nv_rs_uvm_fault_poll_start(void);
 void nv_rs_uvm_fault_poll_stop(void);
 void nv_rs_uvm_fault_poll_r620(bool on);
+void nv_rs_uvm_queue_channel_fault(u32 gpu_id, u64 inst_ptr, u64 fault_va);
+void nv_rs_uvm_non_replayable_overflow(u32 gpu_id);
+u32 nv_rs_uvm_bar0_read32(size_t bar0, u32 offset);
+void nv_rs_uvm_bar0_write32(size_t bar0, u32 offset, u32 value);
 void nv_rs_uvm_write64_for_dev(void *dev_ptr, void *cpu_ptr, u64 dma_addr,
                                bool coherent, u32 offset, u64 val);
 void nv_rs_uvm_write64_batch_for_dev(void *dev_ptr, void *cpu_ptr, u64 dma_addr,
@@ -441,6 +447,105 @@ static void nv_rs_uvm_fault_poll_set_locked(int active)
         queue_delayed_work(NV_RS_SYSTEM_DFL_WQ, &nv_rs_uvm_fault_work, 1);
     else
         cancel_delayed_work_sync(&nv_rs_uvm_fault_work);
+}
+
+/* Channels whose non-replayable MMU fault stock UVM reported or does not own (uvm_nonreplay.rs). The reporter holds
+ * the RM API lock and, in stock UVM, a VA space lock, so channel recovery and its node mutex run in this worker. */
+struct nv_rs_uvm_channel_fault {
+    u32 gpu_id;
+    u32 tries;
+    u64 inst_ptr;
+    u64 fault_va;
+};
+#define NV_RS_UVM_CHANNEL_FAULT_TRIES 100u
+static DEFINE_KFIFO(nv_rs_uvm_channel_faults, struct nv_rs_uvm_channel_fault, 64);
+static DEFINE_SPINLOCK(nv_rs_uvm_channel_fault_lock);
+static bool nv_rs_uvm_channel_fault_closed;
+static void nv_rs_uvm_channel_fault_fn(struct work_struct *work);
+static DECLARE_DELAYED_WORK(nv_rs_uvm_channel_fault_work, nv_rs_uvm_channel_fault_fn);
+
+static bool nv_rs_uvm_channel_fault_push(const struct nv_rs_uvm_channel_fault *fault, unsigned long delay)
+{
+    unsigned long flags;
+    bool queued = false;
+
+    spin_lock_irqsave(&nv_rs_uvm_channel_fault_lock, flags);
+    if (!nv_rs_uvm_channel_fault_closed) {
+        queued = kfifo_put(&nv_rs_uvm_channel_faults, *fault);
+        queue_delayed_work(NV_RS_SYSTEM_DFL_WQ, &nv_rs_uvm_channel_fault_work, delay);
+    }
+    spin_unlock_irqrestore(&nv_rs_uvm_channel_fault_lock, flags);
+    return queued;
+}
+
+static void nv_rs_uvm_channel_fault_fn(struct work_struct *work)
+{
+    struct nv_rs_uvm_channel_fault fault;
+    unsigned int left = kfifo_len(&nv_rs_uvm_channel_faults);
+
+    (void)work;
+    /* one pass over what is queued now: a retry goes to the end and waits for the next pass */
+    while (left-- && kfifo_out_spinlocked(&nv_rs_uvm_channel_faults, &fault, 1, &nv_rs_uvm_channel_fault_lock)) {
+        u32 chid = 0, tsg_id = 0, diag[3] = {0, 0, 0}, notified;
+        bool retry = false;
+
+        nv_rs_rmapi_node_lock();
+        notified = nv_rs_rmapi_rc_recover_fault(fault.gpu_id, fault.inst_ptr, 31, false,
+                                                &chid, &tsg_id, diag, &retry);
+        nv_rs_rmapi_node_unlock();
+        if (retry && ++fault.tries < NV_RS_UVM_CHANNEL_FAULT_TRIES &&
+            nv_rs_uvm_channel_fault_push(&fault, msecs_to_jiffies(10)))
+            continue;
+        pr_err("NVRM: Xid (PCI:%04x:%02x:%02x.0): 31, Channel %08x, TSG %u, FaultVA 0x%llx (non-replayable, inst=0x%llx notified=%u gr_st=0x%x ctx=0x%x eng=0x%x)%s\n",
+               (fault.gpu_id >> 16) & 0xffffu, (fault.gpu_id >> 8) & 0xffu, fault.gpu_id & 0xffu,
+               chid, tsg_id, (unsigned long long)fault.fault_va,
+               (unsigned long long)fault.inst_ptr, notified, diag[0], diag[1], diag[2],
+               retry ? ", recovery gave up" : "");
+    }
+}
+
+void nv_rs_uvm_queue_channel_fault(u32 gpu_id, u64 inst_ptr, u64 fault_va)
+{
+    struct nv_rs_uvm_channel_fault fault = {
+        .gpu_id = gpu_id, .inst_ptr = inst_ptr, .fault_va = fault_va,
+    };
+
+    if (!inst_ptr) {
+        pr_err_ratelimited("NVRM: Xid (PCI:%04x:%02x:%02x.0): 31, non-replayable MMU fault without a channel, FaultVA 0x%llx\n",
+                           (gpu_id >> 16) & 0xffffu, (gpu_id >> 8) & 0xffu, gpu_id & 0xffu,
+                           (unsigned long long)fault_va);
+        return;
+    }
+    if (!nv_rs_uvm_channel_fault_push(&fault, 0))
+        pr_err_ratelimited("nvidia_rs: channel fault queue full, inst=0x%llx not recovered\n",
+                           (unsigned long long)inst_ptr);
+}
+
+void nv_rs_uvm_non_replayable_overflow(u32 gpu_id)
+{
+    pr_err_ratelimited("nvidia_rs: GPU 0x%x dropped non-replayable MMU faults, its buffer was full: a channel may hang\n",
+                       gpu_id);
+}
+
+static void nv_rs_uvm_channel_fault_shutdown(void)
+{
+    unsigned long flags;
+
+    spin_lock_irqsave(&nv_rs_uvm_channel_fault_lock, flags);
+    nv_rs_uvm_channel_fault_closed = true;
+    spin_unlock_irqrestore(&nv_rs_uvm_channel_fault_lock, flags);
+    cancel_delayed_work_sync(&nv_rs_uvm_channel_fault_work);
+}
+
+/* The live BAR0 mapping the UVM bridge also hands to stock UVM. */
+u32 nv_rs_uvm_bar0_read32(size_t bar0, u32 offset)
+{
+    return readl((const void __iomem *)bar0 + offset);
+}
+
+void nv_rs_uvm_bar0_write32(size_t bar0, u32 offset, u32 value)
+{
+    writel(value, (void __iomem *)bar0 + offset);
 }
 
 /* The legacy fault rings want the worker. */
@@ -4236,6 +4341,7 @@ void nv_rs_uvm_node_exit(void)
         nv_rs_sysfs_nvidia_uvm_linked = false;
     }
     nv_rs_uvm_fault_poll_shutdown();
+    nv_rs_uvm_channel_fault_shutdown();
     misc_deregister(&nv_rs_uvm_device);
     cancel_work_sync(&nv_rs_uvm_drain_work);
     nv_rs_rm_api_lock();

@@ -14368,6 +14368,20 @@ mod tests {
     }
 
     #[unsafe(no_mangle)]
+    extern "C" fn nv_rs_uvm_bar0_read32(_bar0: usize, _offset: u32) -> u32 {
+        u32::MAX
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn nv_rs_uvm_bar0_write32(_bar0: usize, _offset: u32, _value: u32) {}
+
+    #[unsafe(no_mangle)]
+    extern "C" fn nv_rs_uvm_queue_channel_fault(_gpu_id: u32, _inst_ptr: u64, _fault_va: u64) {}
+
+    #[unsafe(no_mangle)]
+    extern "C" fn nv_rs_uvm_non_replayable_overflow(_gpu_id: u32) {}
+
+    #[unsafe(no_mangle)]
     extern "C" fn nv_rs_uvm_alloc_fault_ring(
         _gpu_id: u32,
         _phys: *mut u64,

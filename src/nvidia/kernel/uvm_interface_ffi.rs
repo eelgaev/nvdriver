@@ -24,7 +24,7 @@ use nv_rs_core::gpu::multi_gpu::{PeerLink, INVALID_PEER_ID};
 use nv_rs_core::rmapi::channel::PageDir;
 use nv_rs_core::rmapi::status;
 use nv_rs_core::uvm::interface_abi::{
-    UvmGpuAccessCntrConfig, UvmGpuAccessCntrInfo, UvmGpuAddressSpaceInfo, UvmGpuAllocInfo,
+    UvmGpuAccessCntrInfo, UvmGpuAddressSpaceInfo, UvmGpuAllocInfo,
     UvmGpuCaps, UvmGpuChannelAllocParams, UvmGpuClientInfo, UvmGpuCopyEnginesCaps, UvmGpuEccInfo,
     UvmGpuFbInfo, UvmGpuInfo, UvmGpuNvlinkInfo, UvmGpuP2PCapsParams,
     UvmGpuPagingChannelAllocParams, UvmGpuTsgAllocParams, UvmLinkType, UvmPlatformInfo,
@@ -34,7 +34,7 @@ use nv_rs_core::uvm::interface_dispatch::UvmSysmemReclaim;
 use nv_rs_core::uvm::interface_dispatch::{
     run_teardown, BridgeOwner, FaultDeviceHandles, PmaRange, PmaStorage, TeardownLocks,
     UvmChannelScope, UvmDestroyParent, UvmGpuDescriptor, UvmGpuPlatformInfo,
-    UvmPageDirectoryRoot, UvmSysmemBacking, MAX_UVM_ACCESS_BITS_BUFS,
+    UvmPageDirectoryRoot, UvmSysmemBacking, ACCESS_CNTR_BUFFER_BYTES, MAX_UVM_ACCESS_BITS_BUFS,
     NV_ERR_INSUFFICIENT_RESOURCES, NV_ERR_INVALID_OBJECT_HANDLE, NV_ERR_NOT_SUPPORTED,
 };
 #[cfg(not(nv_rs_edu_guest))]
@@ -1624,6 +1624,7 @@ fn finish_retiring_parent(
                 unsafe { unpin_or_defer(_pin) };
             });
             FAULT_DEVICE_HANDLES.refresh(iface);
+            unsafe { crate::uvm_nonreplay::stop_unheld(iface) };
             (NvStatus::OK, count)
         }
         UvmDestroyParent::Session(session) => {
@@ -1641,6 +1642,7 @@ fn finish_retiring_parent(
                 iface.session_destroy(session, unpin)
             };
             FAULT_DEVICE_HANDLES.refresh(iface);
+            unsafe { crate::uvm_nonreplay::stop_unheld(iface) };
             (st, count)
         }
     }
@@ -2340,13 +2342,44 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_init_access_cntr_info(
         let _guard = LockGuard::acquire();
         match iface_mut().init_access_cntr_info(device) {
             Ok(info) => {
-                *out_info = info;
+                let word = |i: usize| IDLE_ACCESS_CNTR.0.get().cast::<u32>().wrapping_add(i);
+                *out_info = UvmGpuAccessCntrInfo {
+                    access_cntr_buffer_get: word(0),
+                    access_cntr_buffer_put: word(1),
+                    access_cntr_buffer_full: word(2),
+                    hub_intr: word(3),
+                    hub_intr_en_set: word(4),
+                    hub_intr_en_clear: word(5),
+                    buffer_address: IDLE_ACCESS_CNTR
+                        .0
+                        .get()
+                        .cast::<u8>()
+                        .wrapping_add(IDLE_WORDS_BYTES)
+                        .cast(),
+                    ..info
+                };
                 NvStatus::OK.0
             }
             Err(st) => st.0,
         }
     }
 }
+
+/// Room for the six register words in front of the idle notification buffer.
+const IDLE_WORDS_BYTES: usize = 32;
+
+/// Stock UVM is shown this memory instead of access-counter registers and a notification
+/// buffer. It reads as "nothing pending"; the driver never writes it, and stock UVM does not
+/// use it while [`nv_rs_uvm_iface_enable_access_cntr`] refuses.
+#[repr(C, align(32))]
+struct IdleAccessCntr(core::cell::UnsafeCell<[u8; IDLE_WORDS_BYTES + ACCESS_CNTR_BUFFER_BYTES]>);
+
+// SAFETY: this side only hands out the address; the memory carries no meaning.
+unsafe impl Sync for IdleAccessCntr {}
+
+static IDLE_ACCESS_CNTR: IdleAccessCntr = IdleAccessCntr(core::cell::UnsafeCell::new(
+    [0; IDLE_WORDS_BYTES + ACCESS_CNTR_BUFFER_BYTES],
+));
 
 #[unsafe(no_mangle)]
 #[inline(never)]
@@ -2362,14 +2395,10 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_destroy_access_cntr_info(device: u64, h
 pub unsafe extern "C" fn nv_rs_uvm_iface_enable_access_cntr(
     device: u64,
     handle: u32,
-    config: *const UvmGpuAccessCntrConfig,
 ) -> u32 {
     unsafe {
-        if config.is_null() {
-            return NvStatus::INVALID_ARGUMENT.0;
-        }
         let _guard = LockGuard::acquire();
-        iface_mut().enable_access_cntr(device, handle, *config).0
+        iface_mut().enable_access_cntr(device, handle).0
     }
 }
 
@@ -2402,7 +2431,8 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_has_pending_non_replayable_faults(
             return NvStatus::INVALID_ARGUMENT.0;
         }
         // Stock UVM calls with interrupts disabled. The snapshot holds handles
-        // only, so the top half never borrows the mutable registry.
+        // only, so the top half never borrows the mutable registry. The bridge
+        // compares the queue's GET and PUT registers itself.
         if !FAULT_DEVICE_HANDLES.contains(device) {
             return NV_ERR_INVALID_OBJECT_HANDLE.0;
         }
@@ -2809,6 +2839,9 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_retain_channel_instance(
                         *tsg_max_subctx_out = e.tsg_max_subctx;
                     }
                 }
+                if has_lookup {
+                    iface.set_retained_channel_instance(h, inst_addr);
+                }
                 if !inst_base_out.is_null() {
                     *inst_base_out = inst_addr;
                 }
@@ -3096,29 +3129,49 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_paging_channel_push_stream(
     }
 }
 
+/// `packet` is the 32-byte hardware packet stock UVM could not service.
 #[unsafe(no_mangle)]
 #[inline(never)]
-pub unsafe extern "C" fn nv_rs_uvm_iface_report_non_replayable_fault(device: u64) -> u32 {
+pub unsafe extern "C" fn nv_rs_uvm_iface_report_non_replayable_fault(
+    device: u64,
+    packet: *const [u32; 8],
+) -> u32 {
     unsafe {
+        if packet.is_null() {
+            return NvStatus::INVALID_ARGUMENT.0;
+        }
         let _guard = LockGuard::acquire();
-        iface_mut().report_non_replayable_fault(device).0
+        match iface_mut().device_hw_ids(device) {
+            Some((gpu_id, _)) => {
+                crate::uvm_nonreplay::recover(gpu_id, &ptr::read_unaligned(packet));
+                NvStatus::OK.0
+            }
+            None => NV_ERR_INVALID_OBJECT_HANDLE.0,
+        }
     }
 }
 
+/// `buffer` holds the `nonReplayable.bufferSize` bytes `nv_rs_uvm_iface_init_fault_info` gave.
 #[unsafe(no_mangle)]
 #[inline(never)]
 pub unsafe extern "C" fn nv_rs_uvm_iface_get_non_replayable_faults(
     device: u64,
+    buffer: *mut [u32; 8],
     count_out: *mut u32,
 ) -> u32 {
     unsafe {
-        if count_out.is_null() {
+        if buffer.is_null() || count_out.is_null() {
             return NvStatus::INVALID_ARGUMENT.0;
         }
+        *count_out = 0;
         let _guard = LockGuard::acquire();
-        match iface_mut().get_non_replayable_faults(device) {
-            Ok(n) => {
-                *count_out = n;
+        let iface = iface_mut();
+        if iface.device_hw_ids(device).is_none() {
+            return NV_ERR_INVALID_OBJECT_HANDLE.0;
+        }
+        match crate::uvm_nonreplay::copy_to_uvm(iface, device, buffer) {
+            Ok(count) => {
+                *count_out = count;
                 NvStatus::OK.0
             }
             Err(st) => st.0,
@@ -3184,7 +3237,17 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_init_fault_info(
         let _guard = LockGuard::acquire();
         let iface = iface_mut();
         match iface.init_fault_info(device) {
-            Ok((r, nr)) => {
+            Ok((r, mut nr)) => {
+                if let Some((gpu_id, bar0)) = iface.native_fault_buffers(device) {
+                    match crate::uvm_nonreplay::start(device, gpu_id, bar0) {
+                        Ok(bytes) => nr = bytes,
+                        Err(st) => {
+                            iface.destroy_fault_info(device);
+                            return st.0;
+                        }
+                    }
+                    iface.set_non_replayable_buffer_size(device, nr);
+                }
                 let (bar0, ring_cpu, handle) = iface.device_live_fault_backing(device).unwrap_or((
                     0,
                     0,
@@ -3207,7 +3270,10 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_init_fault_info(
 pub unsafe extern "C" fn nv_rs_uvm_iface_destroy_fault_info(device: u64) -> u32 {
     unsafe {
         let _guard = LockGuard::acquire();
-        iface_mut().destroy_fault_info(device).0
+        let iface = iface_mut();
+        let st = iface.destroy_fault_info(device);
+        crate::uvm_nonreplay::stop_unheld(iface);
+        st.0
     }
 }
 

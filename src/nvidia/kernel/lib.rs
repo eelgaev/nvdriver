@@ -156,6 +156,7 @@ mod uvm_kchan;
 #[cfg(not(nv_rs_edu_guest))]
 mod uvm_r620;
 mod uvm_node;
+mod uvm_nonreplay;
 #[allow(dead_code)]
 mod vram;
 #[allow(dead_code)]
