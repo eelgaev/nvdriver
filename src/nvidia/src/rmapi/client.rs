@@ -535,7 +535,8 @@ pub fn copy_configured_driver_version(out: &mut [u8; 64]) -> usize {
 
 /// Whether `version` names a userspace major this build has an ABI for. Empty and
 /// `auto` are valid; the supported majors are 580 (R580), 615 (GMC profile), 620
-/// (R620) and 621 (the compiled-in 621 profile). Unsupported majors such as 595 are
+/// (R620) and 621 (the compiled-in 621 profile), and of R550 the one release whose
+/// layouts `r550_translate` has. Unsupported majors such as 595 are
 /// rejected before a device opens rather than being reported to userspace and
 /// stalling it.
 pub fn driver_version_major_supported(version: &[u8]) -> bool {
@@ -547,7 +548,8 @@ pub fn driver_version_major_supported(version: &[u8]) -> bool {
     if v.is_empty() || v == b"auto" {
         return true;
     }
-    v == b"580"
+    v == crate::rmapi::r550_translate::VERSION
+        || v == b"580"
         || v.starts_with(b"580.")
         || v == b"615"
         || v.starts_with(b"615.")
@@ -2958,6 +2960,7 @@ pub(crate) mod tests {
         for ok in [
             &b""[..],
             b"auto",
+            b"550.54.15",
             b"580",
             b"580.178.04",
             b"580.196.07",
@@ -2972,6 +2975,9 @@ pub(crate) mod tests {
         }
         for bad in [
             &b"595.99.02"[..],
+            b"550",
+            b"550.54.14",
+            b"550.163.01",
             b"590.0",
             b"570.178.04",
             b"619.0",

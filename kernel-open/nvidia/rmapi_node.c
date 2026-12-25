@@ -150,6 +150,12 @@ extern int nv_rs_rmapi_prepare(void *node, u64 owner, u64 file_owner, bool admin
                                u64 *address, size_t *length, int *result);
 extern int nv_rs_rmapi_prepare_alloc(bool control_node, const u8 *top, size_t top_length,
                                      u64 *address, size_t *length);
+extern bool nv_rs_r550_in_use(void);
+extern size_t nv_rs_r550_escape_size(u32 escape, size_t size);
+extern int nv_rs_r550_plan(const void *node, u64 owner, u64 file_owner, u32 pid, u32 escape, u32 id,
+                           u32 size, size_t *old_size, size_t *new_size);
+extern bool nv_rs_r550_convert(u32 escape, u32 id, u8 *old, size_t old_length, u8 *new_block,
+                               size_t new_length, bool reply);
 extern int nv_rs_rmapi_nested_plan(const u8 *top, size_t top_length, const u8 *params,
                                    size_t params_length, u64 *input, u64 *output, size_t *length);
 extern bool nv_rs_rmapi_os_desc_request(u32 escape, const u8 *top, size_t len,
@@ -1589,13 +1595,21 @@ static int nv_rs_proc_registry_show(struct seq_file *m, void *v)
     return 0;
 }
 
+#if defined(CONFIG_PPC64)
+#define NV_RS_ARCH_NAME "ppc64le"
+#elif defined(CONFIG_ARM64)
+#define NV_RS_ARCH_NAME "aarch64"
+#else
+#define NV_RS_ARCH_NAME "x86_64"
+#endif
+
 static int nv_rs_proc_version_show(struct seq_file *m, void *v)
 {
     char ver[64];
 
     (void)v;
     nv_rs_active_driver_version(ver, sizeof(ver));
-    seq_printf(m, "NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  %s  Release Build  (nvdriver clean-room Rust)\n", ver);
+    seq_printf(m, "NVRM version: NVIDIA UNIX Open Kernel Module for " NV_RS_ARCH_NAME "  %s  Release Build  (nvdriver clean-room Rust)\n", ver);
     seq_printf(m, "GCC version:  %s\n", NV_RS_COMPILER_STRING);
     return 0;
 }
@@ -12517,6 +12531,10 @@ static long nv_rs_rmapi_ioctl(struct file *file, unsigned int command, unsigned 
     struct nv_rs_dmabuf_pending dmabuf_pending = { 0 };
     u32 gpu_access;
     int result, step = 0;
+    /* 550.54.15 callers: their own blocks, while top and params hold the 580 layout. */
+    u8 *user_top = NULL, *user_params = NULL;
+    size_t user_top_size = 0, user_length = 0;
+    u32 r550_id = 0;
 
     BUILD_BUG_ON(sizeof(struct nv_rs_os_desc_pin) != 40);
     BUILD_BUG_ON(offsetof(struct nv_rs_os_desc_pin, address) != 0);
@@ -12546,6 +12564,21 @@ static long nv_rs_rmapi_ioctl(struct file *file, unsigned int command, unsigned 
     if (copy_from_user(top, user, request.size)) {
         result = -EFAULT;
         goto out;
+    }
+    length = nv_rs_r550_escape_size(request.command, request.size);
+    if (length) {
+        u8 *block = kmalloc(length, GFP_KERNEL);
+
+        if (!block || !nv_rs_r550_convert(request.command, 0, top, request.size, block, length, false)) {
+            kfree(block);
+            result = -ENOMEM;
+            goto out;
+        }
+        user_top = top;
+        user_top_size = request.size;
+        top = block;
+        request.size = length;
+        length = 0;
     }
     if (request.command == NV_RS_ESC_REGISTER_FD) {
         result = nv_rs_rmapi_register(file, top, request.size);
@@ -12667,7 +12700,60 @@ static long nv_rs_rmapi_ioctl(struct file *file, unsigned int command, unsigned 
                 goto copy_top;
         }
     }
-    if (length) {
+    if (length && (request.command == 0x2a || request.command == 0x2b) && nv_rs_r550_in_use()) {
+        u32 id = *(u32 *)(top + (request.command == 0x2a ? 8 : 12));
+        u64 control_owner = owner;
+        size_t old_size = 0, new_size = 0;
+
+        if (nv_rs_rmapi_lock_acquire_interruptible()) {
+            result = -ERESTARTSYS;
+            goto out;
+        }
+        if (context->control)
+            control_owner = ((struct nv_rs_rmapi_file *)context->control->private_data)->owner;
+        step = nv_rs_r550_plan(nv_rs_rmapi_state, control_owner, file_owner,
+                               (u32)task_tgid_nr(current), request.command, id, (u32)length,
+                               &old_size, &new_size);
+        mutex_unlock(&nv_rs_rmapi_lock);
+        if (step == 2) {
+            const u32 refused = 0x56u; /* NV_ERR_NOT_SUPPORTED */
+
+            pr_info_ratelimited("nvidia_rs: 550.54.15 userspace: %s 0x%x is refused, its layout has no known 580 equivalent\n",
+                                request.command == 0x2a ? "control" : "class", id);
+            memcpy(top + (request.command == 0x2b && request.size >= 0x30 ? 40 : 28), &refused,
+                   sizeof(refused));
+            length = 0;
+            result = 0;
+            goto copy_top;
+        }
+        if (step == 1) {
+            r550_id = id;
+            user_length = old_size;
+            length = new_size;
+        }
+    }
+    if (length && user_length) {
+        u32 core_size = (u32)length;
+
+        user_params = kvmalloc(user_length, GFP_KERNEL_ACCOUNT);
+        params = kvmalloc(length, GFP_KERNEL_ACCOUNT);
+        if (!user_params || !params) {
+            result = -ENOMEM;
+            goto out;
+        }
+        if (copy_from_user(user_params, u64_to_user_ptr(address), user_length)) {
+            result = nv_rs_rmapi_copy_fault(request.command, top, request.size, false);
+            length = 0;
+            goto copy_top;
+        }
+        if (!nv_rs_r550_convert(request.command, r550_id, user_params, user_length, params, length,
+                                false)) {
+            result = -EINVAL;
+            goto out;
+        }
+        if (request.command == 0x2a)
+            memcpy(top + 24, &core_size, sizeof(core_size));
+    } else if (length) {
         if (length <= sizeof(params_buf)) {
             params = params_buf;
         } else {
@@ -12708,6 +12794,8 @@ static long nv_rs_rmapi_ioctl(struct file *file, unsigned int command, unsigned 
             length = 0;
             goto copy_top;
         }
+    }
+    if (length) {
         if (nv_rs_rmapi_nested_plan(top, request.size, params, length, &nested_in, &nested_out,
                                     &nested_len) == 1 && nested_len) {
             nested = kvmalloc(nested_len, GFP_KERNEL_ACCOUNT);
@@ -12878,11 +12966,22 @@ static long nv_rs_rmapi_ioctl(struct file *file, unsigned int command, unsigned 
         reply_copied = false;
         nv_rs_rmapi_copy_fault(request.command, top, request.size, true);
     }
-    if (length && copy_to_user(u64_to_user_ptr(address), params, length)) {
+    if (length && user_length &&
+        !nv_rs_r550_convert(request.command, r550_id, user_params, user_length, params, length, true)) {
+        result = -EINVAL;
+        goto out;
+    }
+    if (length && copy_to_user(u64_to_user_ptr(address), user_length ? user_params : params,
+                               user_length ? user_length : length)) {
         reply_copied = false;
         nv_rs_rmapi_copy_fault(request.command, top, request.size, true);
     }
 copy_top:
+    if (user_length && request.command == 0x2a) {
+        u32 caller_size = (u32)user_length;
+
+        memcpy(top + 24, &caller_size, sizeof(caller_size));
+    }
     /* After the copy faults, which may have replaced the status: every RM failure, whatever
      * runtime_engines says. */
     if (result == 0) {
@@ -12890,6 +12989,14 @@ copy_top:
 
         if (nv_rs_rmapi_rm_op_status(request.command, top, request.size, &id, &st) && st != 0)
             nv_rs_trace_rm_op(*(u32 *)top, request.command, id, st);
+    }
+    if (user_top) {
+        if (!nv_rs_r550_convert(request.command, 0, user_top, user_top_size, top, request.size, true)) {
+            result = -EINVAL;
+            goto out;
+        }
+        swap(user_top, top);
+        request.size = user_top_size;
     }
     /* As nvidia_ioctl: the block goes back whatever the result is. A dma-buf fd it carries is
      * installed only if it arrived. */
@@ -12920,6 +13027,9 @@ out:
     kvfree(nested);
     if (params && params != params_buf)
         kvfree(params);
+    kvfree(user_params);
+    if (user_top && user_top != top_buf)
+        kfree(user_top);
     if (top && top != top_buf)
         kfree(top);
     return result;

@@ -10622,6 +10622,94 @@ pub unsafe extern "C" fn nv_rs_rmapi_prepare_alloc(
     }
 }
 
+/// Whether any 550.54.15 userspace can be calling; lets every other host skip the lookups below.
+#[unsafe(no_mangle)]
+pub extern "C" fn nv_rs_r550_in_use() -> bool {
+    nv_rs_core::rmapi::r550_translate::in_use()
+}
+
+/// The 580 size of an ioctl block that has the size only 550.54.15 uses, else 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn nv_rs_r550_escape_size(escape: u32, size: usize) -> usize {
+    nv_rs_core::rmapi::r550_translate::escape(escape, size)
+        .map_or(0, |layout| layout.new_size as usize)
+}
+
+/// What to do with the parameters of control or class `id`: 0 leave them, 1 convert them (sizes in
+/// `old_size` and `new_size`), 2 refuse the request.
+///
+/// # Safety
+/// `node` was initialized; the caller holds the node mutex; both out pointers are writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_r550_plan(
+    node: *const Node,
+    owner: u64,
+    file_owner: u64,
+    pid: u32,
+    escape: u32,
+    id: u32,
+    size: u32,
+    old_size: *mut usize,
+    new_size: *mut usize,
+) -> i32 {
+    use nv_rs_core::rmapi::r550_translate::{Plan, request};
+    // SAFETY: The caller holds the node mutex over an initialized node; the out pointers are writable.
+    unsafe {
+        if node.is_null()
+            || old_size.is_null()
+            || new_size.is_null()
+            || !(&*node).userspace_is_r550(file_owner, owner, pid)
+        {
+            return 0;
+        }
+        match request(escape, id, size) {
+            Plan::Same => 0,
+            Plan::Translate(layout) => {
+                ptr::write(old_size, layout.old_size as usize);
+                ptr::write(new_size, layout.new_size as usize);
+                1
+            }
+            Plan::Refuse => 2,
+        }
+    }
+}
+
+/// Converts a block between the caller's 550 layout and the 580 one: `reply` false fills `new` from
+/// `old`, true writes `new` back into `old`. Returns false, with nothing converted, on wrong sizes.
+///
+/// # Safety
+/// `old` and `new` are separate live buffers of the given lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_r550_convert(
+    escape: u32,
+    id: u32,
+    old: *mut u8,
+    old_length: usize,
+    new: *mut u8,
+    new_length: usize,
+    reply: bool,
+) -> bool {
+    use nv_rs_core::rmapi::r550_translate::{decode, encode, layout};
+    if old.is_null() || new.is_null() {
+        return false;
+    }
+    let Some(layout) = layout(escape, id) else {
+        return false;
+    };
+    // SAFETY: The caller passes two live, separate buffers of these lengths.
+    let (old, new) = unsafe {
+        (
+            core::slice::from_raw_parts_mut(old, old_length),
+            core::slice::from_raw_parts_mut(new, new_length),
+        )
+    };
+    if reply {
+        decode(layout, new, old)
+    } else {
+        encode(layout, old, new)
+    }
+}
+
 /// # Safety
 /// `node` was initialized; the caller holds the node mutex; `top` holds `top_length`
 /// copied bytes; the three out pointers are writable.

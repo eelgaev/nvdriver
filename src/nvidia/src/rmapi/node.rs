@@ -20,12 +20,12 @@ use crate::rmapi::gpu::{Bound, CeState, DmaMapRecord, GpuClasses, Kind};
 use crate::rmapi::memory::{self, Backing, MappingContext, NoOs, OsDescPin, OsMemory};
 use crate::rmapi::providers::class_db::{self, DisplayFuse};
 use crate::rmapi::providers::kernel_ce::{self, CeMapping};
-use crate::rmapi::r620_translate;
 use crate::rmapi::rusd;
 use crate::rmapi::server::{self, Alloc, Caller, Control, ControlPlan, NoObjects, Server};
 use crate::rmapi::slab::{DefaultAlloc, RmAlloc, Slab};
 use crate::rmapi::status;
 use crate::rmapi::system::{self, GpuTable, EINVAL, ENOMEM};
+use crate::rmapi::{r550_translate, r620_translate};
 use nv_rs_abi::NvStatus;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -821,6 +821,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
         if len == 0 {
             return false;
         }
+        r550_translate::note_version(&version[..len]);
         for entry in slots.iter_mut().flatten() {
             if entry.owner == owner {
                 if pid != 0 {
@@ -899,6 +900,37 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             && self
                 .negotiated_major_for_pid(pid, build_major)
                 .is_some_and(|major| major >= 620)
+    }
+
+    /// `true` when the issuing process runs 550.54.15 userspace, whose blocks `r550_translate` converts.
+    ///
+    /// Looks at the same places as [`Self::userspace_from_r620_for_caller`]: the issuing file, the
+    /// control file it is registered to, then the process's other files. A caller that named no
+    /// version at all counts as 550 only when `driver_version=550.54.15` was configured.
+    pub fn userspace_is_r550(&self, file_owner: u64, caller_owner: u64, pid: u32) -> bool {
+        let mut buf = [0u8; 64];
+        let mut len = self.copy_negotiated_version(file_owner, &mut buf);
+        if len == 0 && file_owner != caller_owner {
+            len = self.copy_negotiated_version(caller_owner, &mut buf);
+        }
+        if len > 0 {
+            return &buf[..len] == r550_translate::VERSION;
+        }
+        let mut named = false;
+        for entry in self.negotiated_versions.iter().flatten() {
+            if pid != 0 && entry.pid == pid {
+                if &entry.version[..usize::from(entry.len).min(63)] != r550_translate::VERSION {
+                    return false;
+                }
+                named = true;
+            }
+        }
+        if named {
+            return true;
+        }
+        let store = self.version_store();
+        let len = store.copy_configured(&mut buf);
+        !store.is_auto_mode() && &buf[..len] == r550_translate::VERSION
     }
 
     pub fn userspace_from_r620_for(&self, file_owner: u64, caller_owner: u64) -> bool {
@@ -7374,6 +7406,43 @@ mod version_negotiation_tests {
         let rc = node.execute(&call, &mut buf, &mut [], &mut writes);
         let decoded = RmApiVersion::decode(&buf).unwrap();
         (rc, decoded)
+    }
+
+    /// Only the exact release whose layouts were compared is translated, and only for the process that
+    /// named it.
+    #[test]
+    fn userspace_is_r550_follows_the_named_version() {
+        let mut node = ControlNode::<0, 0>::new();
+        node.configure_version_for_test(false, true, b"580.178.04");
+        for (owner, version) in [
+            (0x5501, &b"550.54.15"[..]),
+            (0x5502, b"550.163.01"),
+            (0x5801, b"580.178.04"),
+        ] {
+            assert_eq!(run_version_ioctl(&mut node, owner, true, 0, version).0, 0);
+        }
+        assert!(crate::rmapi::r550_translate::in_use());
+        assert!(node.userspace_is_r550(0x5501, 0x5501, 0));
+        assert!(!node.userspace_is_r550(0x5502, 0x5502, 0));
+        assert!(!node.userspace_is_r550(0x5801, 0x5801, 0));
+        // A device file that can't negotiate follows its control file, and its own answer wins.
+        assert!(node.userspace_is_r550(0x9000, 0x5501, 0));
+        assert!(!node.userspace_is_r550(0x5801, 0x5501, 0));
+        // Nobody named a version and driver_version is auto.
+        assert!(!node.userspace_is_r550(0x9000, 0x9000, 77));
+        // Another file of the same process did; a second release in it makes the answer unknown.
+        let slots = &mut node.negotiated_versions;
+        for (owner, version) in [(0x5503, &b"550.54.15"[..]), (0x5802, b"580.178.04")] {
+            assert!(ControlNode::<0, 0>::set_negotiated_version_in(
+                slots, owner, 77, version, true
+            ));
+        }
+        assert!(!node.userspace_is_r550(0x9000, 0x9000, 77));
+        node.negotiated_versions
+            .iter_mut()
+            .filter(|slot| slot.as_ref().is_some_and(|entry| entry.owner == 0x5802))
+            .for_each(|slot| *slot = None);
+        assert!(node.userspace_is_r550(0x9000, 0x9000, 77));
     }
 
     /// The `NV_ESC_RM_ALLOC` copy length of a channel class follows the caller's negotiated userspace
