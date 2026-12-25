@@ -4287,6 +4287,11 @@ int nv_rs_uvm_node_init(void)
     struct kobject *module = &THIS_MODULE->mkobj.kobj;
     int status;
 
+    /* It maps and migrates in 4 KiB pages. Stock nvidia-uvm has the 64 KiB paths, so leave /dev/nvidia-uvm to it. */
+    if (PAGE_SIZE != 4096) {
+        pr_info("nvidia_rs: built-in UVM is off, it needs 4 KiB pages; CUDA needs nvidia_rs_uvm_bridge and stock nvidia-uvm\n");
+        return 0;
+    }
     nv_rs_uvm_device.mode = nv_rs_device_file_initial_mode();
     nv_rs_uvm_set_module_config(nv_rs_uvm_module_config());
     /* Before the device exists, so no GPU registration runs unwatched; a stock nvidia_uvm
@@ -4342,7 +4347,8 @@ void nv_rs_uvm_node_exit(void)
     }
     nv_rs_uvm_fault_poll_shutdown();
     nv_rs_uvm_channel_fault_shutdown();
-    misc_deregister(&nv_rs_uvm_device);
+    if (PAGE_SIZE == 4096) /* else nv_rs_uvm_node_init registered nothing */
+        misc_deregister(&nv_rs_uvm_device);
     cancel_work_sync(&nv_rs_uvm_drain_work);
     nv_rs_rm_api_lock();
     nv_rs_rmapi_node_lock();

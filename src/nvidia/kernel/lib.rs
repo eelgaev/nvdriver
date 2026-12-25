@@ -174,7 +174,11 @@ fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
     unsafe {
         core::arch::asm!("brk #0", options(noreturn, nostack))
     }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(target_arch = "powerpc64")]
+    unsafe {
+        core::arch::asm!("trap", options(noreturn, nostack))
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "powerpc64")))]
     loop {}
 }
 #[unsafe(no_mangle)]
@@ -391,6 +395,11 @@ pub extern "C" fn nv_rs_pci_admitted(
     // only returns a module parameter that is fixed at load.
     let inventory = unsafe { nv_rs_hardware_inventory() };
     nv_rs_core::hardware::claim_allowed(device, inventory, named)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn nv_rs_page_size_supported(page_size: usize, power: bool, device: u16) -> bool {
+    nv_rs_core::hardware::page_size_supported(page_size, power, device)
 }
 
 /// CPU manager startup precedes PCI registration; shutdown follows all owner

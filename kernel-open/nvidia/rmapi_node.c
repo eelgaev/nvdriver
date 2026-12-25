@@ -8,6 +8,7 @@
 #include <linux/cache.h>
 #include <linux/capability.h>
 #include <linux/cdev.h>
+#include <linux/cpufreq.h>
 #include <linux/cpumask.h>
 #include <linux/cred.h>
 #include <linux/ctype.h>
@@ -15905,7 +15906,7 @@ void nv_rs_rmapi_schedule_pgraph_rc_fault(u32 gpu_id, u64 runtime_gen, u64 inst_
 
 static void nv_rs_rmapi_probe_cpu_info(void *state)
 {
-#if defined(CONFIG_X86) || defined(CONFIG_ARM64)
+#if defined(CONFIG_X86) || defined(CONFIG_ARM64) || defined(CONFIG_PPC64)
     struct nv_rs_rmapi_cpu_info info;
     u32 logical = num_online_cpus();
     u32 physical;
@@ -16030,6 +16031,14 @@ static void nv_rs_rmapi_probe_cpu_info(void *state)
 #elif defined(CONFIG_ARM64)
     info.cpu_type = 0xA00FF000U; /* ARMV8A_GENERIC */
     strscpy((char *)info.name, "aarch64", sizeof(info.name));
+#elif defined(CONFIG_PPC64)
+    /* [S] ogkm 550.54.15 cpu.c:437-456 (RmInitCpuInfo): no family, model or capabilities, and every CPU counts as
+     * a physical one. */
+    info.cpu_type = 0x93U; /* POWERN */
+    info.num_physical_cpus = logical;
+    info.cores_on_die = logical;
+    info.clock_mhz = cpufreq_quick_get_max(0) / 1000U;
+    strscpy((char *)info.name, "ppc64le", sizeof(info.name));
 #endif
     nv_rs_rmapi_set_cpu_info(state, &info);
 #else

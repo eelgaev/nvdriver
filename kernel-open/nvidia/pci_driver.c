@@ -27,6 +27,7 @@
 #include "hwmon_adapter.h"
 #include "acpi_power_adapter.h"
 #include "uvm_node.h"
+extern bool nv_rs_page_size_supported(size_t page_size, bool power, u16 device);
 extern bool nv_rs_pci_admitted(u8 class, u32 subclass, u16 vendor, u16 device,
                                u16 subvendor, u16 subdevice, bool named);
 extern int nv_rs_gpu_pm_suspend_begin(void *storage, u32 action,
@@ -199,10 +200,10 @@ static int nv_rs_probe(struct pci_dev *pdev, const struct pci_device_id *id)
     int error;
     (void)id;
     if (!nv_rs_pci_target_matches(pci_target, pci_name(pdev))) return -ENODEV;
-    /* The core steps through host memory in 4 KiB pages. With larger host pages it would map the
-     * wrong memory without any error, so leave the GPU untouched. */
-    if (PAGE_SIZE != 4096) {
-        dev_err(&pdev->dev, "nvdriver: refusing this GPU, untouched: the kernel uses %lu KiB pages and only 4 KiB pages are supported\n",
+    /* Only the paths of the V100 were gone through for larger pages; elsewhere the core could map the wrong
+     * memory without any error, so leave the GPU untouched. */
+    if (!nv_rs_page_size_supported(PAGE_SIZE, IS_ENABLED(CONFIG_PPC64), pdev->device)) {
+        dev_err(&pdev->dev, "nvdriver: refusing this GPU, untouched: the kernel uses %lu KiB pages. Only 4 KiB pages are supported, and 64 KiB for the Tesla V100-SXM2 on POWER\n",
                 PAGE_SIZE / 1024);
         return -EOPNOTSUPP;
     }

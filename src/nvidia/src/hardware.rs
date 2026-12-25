@@ -484,6 +484,12 @@ pub fn claim_allowed(device: u16, inventory: bool, named: bool) -> bool {
     !is_kepler_device(device) || (inventory && named)
 }
 
+/// Whether the driver handles a GPU on a kernel with this page size. The core counts system memory in 4 KiB pages; the
+/// conversion to larger pages was gone through for the V100-SXM2 (16 and 32 GB) on POWER only.
+pub fn page_size_supported(page_size: usize, power: bool, device: u16) -> bool {
+    page_size == 4096 || (page_size == 65536 && power && matches!(device, 0x1db1 | 0x1db5))
+}
+
 /// Original rm_is_supported_pci_device legacy blacklist. Unknown current IDs may pass.
 pub fn pci_admitted(
     class: u8,
@@ -1101,6 +1107,20 @@ mod tests {
         let matrix = product(0x2e12, 0x10de, 0x21ec).expect("GB10 matrix row");
         assert_eq!(matrix.name, "NVIDIA GB10");
         assert_eq!(matrix.route, Route::OpenOnly);
+    }
+
+    #[test]
+    fn pages_above_4k_are_for_the_v100_sxm2_on_power_only() {
+        for device in [0x1db1, 0x1db5] {
+            assert!(super::page_size_supported(65536, true, device));
+            assert!(!super::page_size_supported(65536, false, device));
+            assert!(!super::page_size_supported(16384, true, device));
+        }
+        // V100-PCIE, A100, GTX 1080, RTX 4090
+        for device in [0x1db4, 0x20b0, 0x1b80, 0x2684] {
+            assert!(super::page_size_supported(4096, false, device));
+            assert!(!super::page_size_supported(65536, true, device));
+        }
     }
 
     #[test]
