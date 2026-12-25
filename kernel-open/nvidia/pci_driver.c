@@ -199,6 +199,13 @@ static int nv_rs_probe(struct pci_dev *pdev, const struct pci_device_id *id)
     int error;
     (void)id;
     if (!nv_rs_pci_target_matches(pci_target, pci_name(pdev))) return -ENODEV;
+    /* The core steps through host memory in 4 KiB pages. With larger host pages it would map the
+     * wrong memory without any error, so leave the GPU untouched. */
+    if (PAGE_SIZE != 4096) {
+        dev_err(&pdev->dev, "nvdriver: refusing this GPU, untouched: the kernel uses %lu KiB pages and only 4 KiB pages are supported\n",
+                PAGE_SIZE / 1024);
+        return -EOPNOTSUPP;
+    }
 #ifdef CONFIG_PCI_IOV
     if (nv_rs_sriov_teardown_pending(pdev)) {
         dev_info(&pdev->dev,

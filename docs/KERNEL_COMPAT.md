@@ -41,7 +41,7 @@ make ARCH=powerpc CROSS_COMPILE=powerpc64-linux- KERNEL_SOURCES=/path/to/kernel/
 
 The target's scalar FPU cannot be switched off in rustc, so `tools/ppc64_codegen.py` decodes the Rust object. The build fails on any floating-point, AltiVec, VSX, transactional-memory or prefixed instruction, on a frame above 1024 bytes or of variable size, and on a relocation type that the Linux 6.12 powerpc module loader does not implement.
 
-This covers the build only. The driver has never run on PowerPC, and its 64 KiB page support is unfinished.
+This covers the build only. The driver has never run on PowerPC. Where the kernel's pages are not 4 KiB (the AC922 uses 64 KiB), the PCI probe refuses every GPU before touching it, because the core still steps through host memory in 4 KiB pages.
 
 ## Stock-parity version-independent patterns
 
