@@ -113,7 +113,7 @@ unsafe extern "C" {
         cfg2: u32,
         cfg6: u32,
     ) -> i32;
-    fn nv_rs_rmapi_os_page_dma(gpu_id: u32, token: u64, page_index: u64, dma_out: *mut u64) -> u32;
+    fn nv_rs_core_page_dma(gpu_id: u32, token: u64, page_index: u64, dma_out: *mut u64) -> u32;
     fn nv_rs_nvlink_link_log(
         gpu_a: u32,
         link_a: u32,
@@ -4056,14 +4056,14 @@ impl LiveEngine {
             return status::INVALID_ARGUMENT;
         };
         // Resolve and retain all OS DMA page addresses during preflight so Pass 2 never
-        // repeats `nv_rs_rmapi_os_page_dma` after writing a partial PTE prefix.
+        // repeats `nv_rs_core_page_dma` after writing a partial PTE prefix.
         let mut dma_addrs = AutoKernelVec::<u64>::new();
         if !dma_addrs.0.reserve_total(pages_usize) {
             return status::NO_MEMORY;
         }
         for k in 0..page_count {
             let mut phys = 0u64;
-            if unsafe { nv_rs_rmapi_os_page_dma(self.gpu_id, os_token, start_page + k, &mut phys) }
+            if unsafe { nv_rs_core_page_dma(self.gpu_id, os_token, start_page + k, &mut phys) }
                 != 0
             {
                 return status::INVALID_ADDRESS;
@@ -15418,7 +15418,7 @@ mod tests {
         assert!(mock.with(|m| m.vram.is_empty() && m.tlb_commands.is_empty() && m.bus_flushes == 0));
     }
 
-    #[unsafe(export_name = "nv_rs_rmapi_os_page_dma")]
+    #[unsafe(export_name = "nv_rs_core_page_dma")]
     extern "C" fn test_os_page_dma(_gpu: u32, token: u64, index: u64, out: *mut u64) -> u32 {
         unsafe { out.write(token + index * 0x1000) };
         0

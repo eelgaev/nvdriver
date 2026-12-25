@@ -1224,10 +1224,10 @@ int nv_rs_pci_write32_irq(void *pci, u64 offset, u32 value)
 UNEXPECTED_KERNEL_CALL(void, nv_rs_rmapi_os_abandon_pages, u64)
 UNEXPECTED_KERNEL_CALL(u32, nv_rs_rmapi_os_acquire_cap, u32, int, u64 *)
 UNEXPECTED_KERNEL_CALL(void, nv_rs_rmapi_engine_events_now, void)
-UNEXPECTED_KERNEL_CALL(u32, nv_rs_rmapi_os_add_context, int, u32, u64, u64, u32, u64)
-UNEXPECTED_KERNEL_CALL(u32, nv_rs_rmapi_os_alloc_pages, u64, u64, bool, u32, u64 *)
+UNEXPECTED_KERNEL_CALL(u32, nv_rs_core_add_context, int, u32, u64, u64, u32, u64)
+UNEXPECTED_KERNEL_CALL(u32, nv_rs_core_alloc_pages, u64, u64, bool, u32, u64 *)
 UNEXPECTED_KERNEL_CALL(u32, nv_rs_rmapi_os_alloc_gtt, u32, u64, u64 *)
-UNEXPECTED_KERNEL_CALL(u32, nv_rs_rmapi_os_alloc_rusd, u32, u64, u64 *, u64 *)
+UNEXPECTED_KERNEL_CALL(u32, nv_rs_core_alloc_rusd, u32, u64, u64 *, u64 *)
 /* Pages given back through nv_rs_rmapi_os_free_pages, counted for the release tests. */
 static unsigned long freed_page_calls;
 void nv_rs_rmapi_os_free_pages(u64 pages)
@@ -1270,10 +1270,10 @@ UNEXPECTED_KERNEL_CALL(void, nv_rs_rmapi_drop_revoked_dmabuf_pins, u32)
 UNEXPECTED_KERNEL_CALL(int, nv_rs_rmapi_os_acquire_kms_pages, u64, u64, void **, u32 *, u32 *, u64 *)
 static _Thread_local bool test_page_dma_batch;
 void nv_rs_test_page_dma_batch(bool on) { test_page_dma_batch = on; }
-u32 nv_rs_rmapi_os_page_dma_batch(u32, u64 token, u64 start, u64 count, u64 *out)
+u32 nv_rs_core_page_dma_batch(u32, u64 token, u64 start, u64 count, u64 *out)
 {
     if (!test_page_dma_batch) {
-        fputs("unexpected kernel call: nv_rs_rmapi_os_page_dma_batch\n", stderr);
+        fputs("unexpected kernel call: nv_rs_core_page_dma_batch\n", stderr);
         abort();
     }
     for (u64 i = 0; i < count; i++)
@@ -1281,14 +1281,14 @@ u32 nv_rs_rmapi_os_page_dma_batch(u32, u64 token, u64 start, u64 count, u64 *out
     return 0;
 }
 /* The same contiguous addresses as the batch above, in one answer. */
-u32 nv_rs_rmapi_os_dma_single_seg(u32 gpu, u64 token, u64 start, u64 count, u64 *base)
+u32 nv_rs_core_dma_single_seg(u32 gpu, u64 token, u64 start, u64 count, u64 *base)
 {
     (void)count;
-    return nv_rs_rmapi_os_page_dma_batch(gpu, token, start, 1, base);
+    return nv_rs_core_page_dma_batch(gpu, token, start, 1, base);
 }
-UNEXPECTED_KERNEL_CALL(u32, nv_rs_rmapi_os_page_dma_peek_batch, u32, u64, u64, u64, u64 *)
-UNEXPECTED_KERNEL_CALL(u32, nv_rs_rmapi_os_page_structs, u64, void **, u32 *)
-UNEXPECTED_KERNEL_CALL(u32, nv_rs_rmapi_os_match_offset, u64, u64, u64 *)
+UNEXPECTED_KERNEL_CALL(u32, nv_rs_core_page_dma_peek_batch, u32, u64, u64, u64, u64 *)
+UNEXPECTED_KERNEL_CALL(u32, nv_rs_core_page_structs, u64, void **, u32 *)
+UNEXPECTED_KERNEL_CALL(u32, nv_rs_core_match_offset, u64, u64, u64 *)
 UNEXPECTED_KERNEL_CALL(u32, nv_rs_rmapi_os_mem_check_atomic, u32, u64, u64, u64)
 UNEXPECTED_KERNEL_CALL(u32, nv_rs_rmapi_os_mem_pin_atomic, u32, u64, u64, u64)
 UNEXPECTED_KERNEL_CALL(void, nv_rs_rmapi_os_mem_unpin_atomic, u64)
@@ -1297,7 +1297,7 @@ UNEXPECTED_KERNEL_CALL(void, nv_rs_rmapi_os_release_retained, u64)
 UNEXPECTED_KERNEL_CALL(u32, nv_rs_rmapi_os_retain_pages, u64)
 UNEXPECTED_KERNEL_CALL(void, nv_rs_rmapi_os_unlock_user_pages, u64)
 UNEXPECTED_KERNEL_CALL(void, nv_rs_rmapi_os_unmap_pascal_userd, u64)
-UNEXPECTED_KERNEL_CALL(u32, nv_rs_rmapi_os_user_map, u64, u64, u32, u64 *)
+UNEXPECTED_KERNEL_CALL(u32, nv_rs_core_user_map, u64, u64, u32, u64 *)
 UNEXPECTED_KERNEL_CALL(void, nv_rs_rmapi_retire_pci_dma, void *)
 UNEXPECTED_KERNEL_CALL(int, nv_rs_runtime_request_hshub_update, void *, u32, u32, u32, u32)
 bool nv_rs_runtime_gr_reset_in_flight(void *pci) { (void)pci; return test_gr_reset_in_flight; }

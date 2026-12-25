@@ -3224,7 +3224,7 @@ pub trait OsMemory {
     /// Kernel-mode `NvRmUnmapMemory` (`NVOS34`) for IO mappings (`ioremap`/`ioremap_wc`).
     fn kernel_unmap_io(&mut self, _address: u64) {}
     /// Resolves (and lazily DMA-maps for `gpu`) the 4 KiB-aligned GPU-visible address of
-    /// `page_index` inside a system-memory allocation (`nv_rs_rmapi_os_page_dma`).
+    /// `page_index` inside a system-memory allocation (`nv_rs_core_page_dma`).
     fn page_dma(&mut self, _gpu: u32, _pages: OsToken, _page_index: u64) -> Result<u64, NvStatus> {
         Err(status::NOT_SUPPORTED)
     }

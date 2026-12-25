@@ -56,7 +56,7 @@ unsafe extern "C" {
     fn nv_rs_uvm_fault_poll_stop();
     fn nv_rs_rmapi_gpu_dma_bits(gpu_id: u32) -> u32;
     #[cfg(not(nv_rs_edu_guest))]
-    fn nv_rs_rmapi_os_page_dma(gpu_id: u32, token: u64, page_index: u64, dma_out: *mut u64) -> u32;
+    fn nv_rs_core_page_dma(gpu_id: u32, token: u64, page_index: u64, dma_out: *mut u64) -> u32;
 }
 
 pub(crate) const UVM_INST_SCRATCH_LEN: usize =
@@ -3299,7 +3299,7 @@ unsafe fn write_external_pages(
                     return Err(NvStatus::INVALID_ARGUMENT);
                 };
                 let mut p = 0u64;
-                if nv_rs_rmapi_os_page_dma(gpu_id, os_token, byte_off / 4096, &mut p) != 0 {
+                if nv_rs_core_page_dma(gpu_id, os_token, byte_off / 4096, &mut p) != 0 {
                     return Err(NvStatus::INVALID_ARGUMENT);
                 }
                 *out.add(i as usize) = entry(p);

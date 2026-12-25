@@ -77,6 +77,7 @@
 #include <linux/compat.h>
 #endif
 #include "acpi_power_adapter.h"
+#include "core_pages.h"
 #include "dmabuf_p2p.h"
 #include "entry_gate.h"
 #include "gpu_owner.h"
@@ -12751,7 +12752,7 @@ static long nv_rs_rmapi_ioctl(struct file *file, unsigned int command, unsigned 
         }
     }
     if (nv_rs_rmapi_os_desc_request(request.command, top, request.size, &pp)) {
-        pp.status = nv_rs_rmapi_os_lock_user_pages(pp.address, pp.pages, pp.writable, &pp.token);
+        pp.status = nv_rs_core_lock_user_pages(pp.address, pp.pages, pp.writable, &pp.token);
         /* Rejections need only ordinary copyout, including to writable I/O mappings.
          * Successful imports must secure the reply before RM can take the token. */
         if (request.command == 0x4a && !pp.status &&

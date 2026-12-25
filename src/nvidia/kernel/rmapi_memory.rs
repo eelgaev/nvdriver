@@ -28,7 +28,7 @@ use crate::kernel_vec::KernelVec;
 unsafe extern "C" {
     fn nv_rs_rmapi_gp104_ce_config(gpu: u32, value: *mut u32) -> bool;
     fn nv_rs_rmapi_os_alloc_gtt(gpu_id: u32, count: u64, token: *mut u64) -> u32;
-    fn nv_rs_rmapi_os_alloc_pages(
+    fn nv_rs_core_alloc_pages(
         count: u64,
         page: u64,
         contiguous: bool,
@@ -39,20 +39,20 @@ unsafe extern "C" {
     fn nv_rs_rmapi_os_retain_pages(token: u64) -> u32;
     fn nv_rs_rmapi_os_release_retained(token: u64);
     fn nv_rs_rmapi_os_abandon_pages(token: u64);
-    fn nv_rs_rmapi_os_alloc_rusd(gpu_id: u32, count: u64, token_out: *mut u64, dma_out: *mut u64)
+    fn nv_rs_core_alloc_rusd(gpu_id: u32, count: u64, token_out: *mut u64, dma_out: *mut u64)
     -> u32;
     fn nv_rs_rmapi_os_unlock_user_pages(token: u64);
     fn nv_rs_rmapi_os_kernel_map(token: u64, size: u64) -> u32;
     fn nv_rs_rmapi_os_kernel_address(token: u64) -> u64;
     fn nv_rs_rmapi_os_kernel_unmap(token: u64);
-    fn nv_rs_rmapi_os_user_map(
+    fn nv_rs_core_user_map(
         token: u64,
         page_index: u64,
         page_offset: u32,
         address: *mut u64,
     ) -> u32;
-    fn nv_rs_rmapi_os_match_offset(token: u64, address: u64, page_index: *mut u64) -> u32;
-    fn nv_rs_rmapi_os_add_context(
+    fn nv_rs_core_match_offset(token: u64, address: u64, page_index: *mut u64) -> u32;
+    fn nv_rs_core_add_context(
         descriptor: i32,
         protection: u32,
         token: u64,
@@ -187,8 +187,8 @@ unsafe extern "C" {
         desired: u32,
         prev_out: *mut u32,
     ) -> u32;
-    fn nv_rs_rmapi_os_page_dma(gpu_id: u32, token: u64, page_index: u64, dma_out: *mut u64) -> u32;
-    fn nv_rs_rmapi_os_page_structs(token: u64, out: *mut *mut c_void, count: *mut u32) -> u32;
+    fn nv_rs_core_page_dma(gpu_id: u32, token: u64, page_index: u64, dma_out: *mut u64) -> u32;
+    fn nv_rs_core_page_structs(token: u64, out: *mut *mut c_void, count: *mut u32) -> u32;
     fn nv_rs_rmapi_os_ctl_fd_owner(descriptor: i32) -> u64;
     fn nv_rs_rmapi_os_ns_pid(pid: u32) -> u32;
     fn nv_rs_rmapi_os_acquire_cap(expected_minor: u32, fd: i32, token_out: *mut u64) -> u32;
@@ -592,7 +592,7 @@ impl OsMemory for KernelOs {
     ) -> Result<OsToken, NvStatus> {
         let mut token = 0u64;
         // SAFETY: the out pointer is a live local; the caller holds the node mutex.
-        match unsafe { nv_rs_rmapi_os_alloc_pages(count, page, contiguous, cache, &mut token) } {
+        match unsafe { nv_rs_core_alloc_pages(count, page, contiguous, cache, &mut token) } {
             0 => Ok(token),
             error => Err(NvStatus(error)),
         }
@@ -608,7 +608,7 @@ impl OsMemory for KernelOs {
     fn alloc_shared_data(&mut self, gpu: u32, count: u64) -> Result<OsToken, NvStatus> {
         let (mut token, mut dma) = (0u64, 0u64);
         // SAFETY: the out pointers are live locals; the C side takes the registry's lock.
-        match unsafe { nv_rs_rmapi_os_alloc_rusd(gpu, count, &mut token, &mut dma) } {
+        match unsafe { nv_rs_core_alloc_rusd(gpu, count, &mut token, &mut dma) } {
             0 => Ok(token),
             error => Err(NvStatus(error)),
         }
@@ -659,7 +659,7 @@ impl OsMemory for KernelOs {
     ) -> Result<u64, NvStatus> {
         let mut address = 0u64;
         // SAFETY: the out pointer is a live local; node mutex held.
-        match unsafe { nv_rs_rmapi_os_user_map(pages, page_index, page_offset, &mut address) } {
+        match unsafe { nv_rs_core_user_map(pages, page_index, page_offset, &mut address) } {
             0 => Ok(address),
             error => Err(NvStatus(error)),
         }
@@ -669,14 +669,14 @@ impl OsMemory for KernelOs {
     fn match_offset(&mut self, pages: OsToken, address: u64) -> Option<u64> {
         let mut index = 0u64;
         // SAFETY: the out pointer is a live local; node mutex held.
-        (unsafe { nv_rs_rmapi_os_match_offset(pages, address, &mut index) } == 0).then_some(index)
+        (unsafe { nv_rs_core_match_offset(pages, address, &mut index) } == 0).then_some(index)
     }
     /// Stores the context in the control file the descriptor names, for its mmap handler.
     fn add_context(&mut self, context: &MappingContext) -> NvStatus {
         // SAFETY: plain values; node mutex held; the C side takes and drops its own
         // reference to the file.
         NvStatus(unsafe {
-            nv_rs_rmapi_os_add_context(
+            nv_rs_core_add_context(
                 context.descriptor,
                 context.protection,
                 context.pages,
@@ -1153,7 +1153,7 @@ impl OsMemory for KernelOs {
     fn page_dma(&mut self, gpu: u32, pages: OsToken, page_index: u64) -> Result<u64, NvStatus> {
         let mut dma = 0u64;
         // SAFETY: the out pointer is a live local; the caller holds the node mutex.
-        match unsafe { nv_rs_rmapi_os_page_dma(gpu, pages, page_index, &mut dma) } {
+        match unsafe { nv_rs_core_page_dma(gpu, pages, page_index, &mut dma) } {
             0 => Ok(dma),
             error => Err(NvStatus(error)),
         }
@@ -1161,7 +1161,7 @@ impl OsMemory for KernelOs {
     fn page_structs(&mut self, pages: OsToken, out: u64, max: u32) -> Result<u32, NvStatus> {
         let mut count = max;
         // SAFETY: only a kernel client reaches this, and its `out` holds `max` pointers or is null.
-        match unsafe { nv_rs_rmapi_os_page_structs(pages, out as *mut *mut c_void, &mut count) } {
+        match unsafe { nv_rs_core_page_structs(pages, out as *mut *mut c_void, &mut count) } {
             0 => Ok(count),
             error => Err(NvStatus(error)),
         }

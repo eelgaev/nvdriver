@@ -42,9 +42,9 @@ use core::sync::atomic::{fence, AtomicBool, AtomicU32, Ordering};
 use crate::ga10x::{Ga10xGpu, MAX_GPUS};
 use crate::ga10x_gsp::{self, Heap, Regs, ENOMEM, EOPNOTSUPP};
 use crate::ga10x_kchan::{
-    nv_rs_rmapi_os_abandon_pages, nv_rs_rmapi_os_alloc_pages, nv_rs_rmapi_os_free_pages,
+    nv_rs_rmapi_os_abandon_pages, nv_rs_core_alloc_pages, nv_rs_rmapi_os_free_pages,
     nv_rs_rmapi_os_kernel_address, nv_rs_rmapi_os_kernel_map, nv_rs_rmapi_os_mem_pin_atomic,
-    nv_rs_rmapi_os_mem_unpin_atomic, nv_rs_rmapi_os_page_dma,
+    nv_rs_rmapi_os_mem_unpin_atomic, nv_rs_core_page_dma,
 };
 use crate::ga10x_mem::Ga10xMem;
 use nv_rs_core::gpu::kchan::MEMORY_CACHED;
@@ -265,7 +265,7 @@ impl BufferIo for Buffer<'_> {
         // SAFETY: `token` is a live, writable `u64` for the call, the only pointer passed; the allocator writes it
         // only on success.
         if unsafe {
-            nv_rs_rmapi_os_alloc_pages(u64::from(pages), 0x1000, false, MEMORY_CACHED, &mut token)
+            nv_rs_core_alloc_pages(u64::from(pages), 0x1000, false, MEMORY_CACHED, &mut token)
         } != 0
         {
             return Err(ENOMEM);
@@ -310,7 +310,7 @@ impl BufferIo for Buffer<'_> {
         // SAFETY: `dma` is a live, writable `u64` for the call; the token is this buffer's allocation (0 or an
         // out-of-range page index is refused by the call).
         let st = unsafe {
-            nv_rs_rmapi_os_page_dma(
+            nv_rs_core_page_dma(
                 self.g.gpu_id,
                 self.g.uvm_r620.token,
                 u64::from(index),

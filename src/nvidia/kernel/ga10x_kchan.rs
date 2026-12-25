@@ -24,7 +24,7 @@ use nv_rs_core::gpu::gsp_gmc::rm_layout::ChannelAlloc;
 use nv_rs_core::gpu::kchan::{self, Build, ChannelMemory, Classes, PageRuns, Rpc, Spec, Step};
 
 unsafe extern "C" {
-    pub(crate) fn nv_rs_rmapi_os_alloc_pages(
+    pub(crate) fn nv_rs_core_alloc_pages(
         count: u64,
         page: u64,
         contiguous: bool,
@@ -34,7 +34,7 @@ unsafe extern "C" {
     pub(crate) fn nv_rs_rmapi_os_free_pages(token: u64);
     pub(crate) fn nv_rs_rmapi_os_kernel_map(token: u64, size: u64) -> u32;
     pub(crate) fn nv_rs_rmapi_os_kernel_address(token: u64) -> u64;
-    pub(crate) fn nv_rs_rmapi_os_page_dma(gpu_id: u32, token: u64, page_index: u64, dma_out: *mut u64) -> u32;
+    pub(crate) fn nv_rs_core_page_dma(gpu_id: u32, token: u64, page_index: u64, dma_out: *mut u64) -> u32;
     pub(crate) fn nv_rs_rmapi_os_mem_pin_atomic(gpu_id: u32, token: u64, offset: u64, length: u64) -> u32;
     pub(crate) fn nv_rs_rmapi_os_mem_unpin_atomic(token: u64);
     pub(crate) fn nv_rs_rmapi_os_abandon_pages(token: u64);
@@ -557,7 +557,7 @@ fn alloc_memory(g: &mut Ga10xGpu, cfg: &KchanConfig) -> Result<(), Fail> {
     let pages = u64::from(geo.channel_pages);
     let mut token = 0u64;
     let st =
-        unsafe { nv_rs_rmapi_os_alloc_pages(pages, 0x1000, false, geo.channel_cache, &mut token) };
+        unsafe { nv_rs_core_alloc_pages(pages, 0x1000, false, geo.channel_cache, &mut token) };
     if st != 0 {
         return Err(Fail::status(Step::ChannelBuffer, st));
     }
@@ -587,7 +587,7 @@ fn alloc_memory(g: &mut Ga10xGpu, cfg: &KchanConfig) -> Result<(), Fail> {
 
     if let (true, Some(page)) = (s.userd_sysmem, geo.userd_page) {
         let mut dma = 0u64;
-        let st = unsafe { nv_rs_rmapi_os_page_dma(g.gpu_id, token, u64::from(page), &mut dma) };
+        let st = unsafe { nv_rs_core_page_dma(g.gpu_id, token, u64::from(page), &mut dma) };
         if st != 0 {
             return Err(Fail::status(Step::ChannelBuffer, st));
         }
@@ -693,7 +693,7 @@ fn map(g: &mut Ga10xGpu, cfg: &KchanConfig) -> Result<(), Fail> {
     let (mut first, mut count) = (0u64, 0u64);
     for i in 0..u64::from(geo.channel_pages) {
         let mut dma = 0u64;
-        let st = unsafe { nv_rs_rmapi_os_page_dma(g.gpu_id, token, i, &mut dma) };
+        let st = unsafe { nv_rs_core_page_dma(g.gpu_id, token, i, &mut dma) };
         if st != 0 {
             return Err(Fail::status(Step::Map, st));
         }

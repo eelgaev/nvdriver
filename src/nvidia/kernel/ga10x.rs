@@ -997,7 +997,7 @@ pub(crate) struct NvencOverflowSlot {
 /// One GA10x GPU. Valid all-zero.
 pub(crate) struct Ga10xGpu {
     pub gpu_id: u32,
-    /// Linux PAGE_SIZE used by nv_rs_rmapi_os_page_dma, independent of GPU pages.
+    /// Linux PAGE_SIZE used by nv_rs_core_page_dma, independent of GPU pages.
     pub host_page_size: u64,
     pub pci: *mut c_void,
     gsp: *mut Ga10xGsp,

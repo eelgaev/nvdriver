@@ -106,14 +106,14 @@ unsafe extern "C" {
     fn nv_rs_uvm_kvzalloc(size: usize) -> *mut c_void;
     fn nv_rs_uvm_kvfree(ptr: *mut c_void);
     fn nv_rs_uvm_cond_resched();
-    fn nv_rs_rmapi_os_page_dma_batch(
+    fn nv_rs_core_page_dma_batch(
         gpu_id: u32,
         token: u64,
         start_page: u64,
         count: u64,
         dmas_out: *mut u64,
     ) -> u32;
-    fn nv_rs_rmapi_os_dma_single_seg(
+    fn nv_rs_core_dma_single_seg(
         gpu_id: u32,
         token: u64,
         start_page: u64,
@@ -122,7 +122,7 @@ unsafe extern "C" {
     ) -> u32;
     fn nv_rs_uvm_pt_location_vid() -> bool;
     fn nv_rs_uvm_eager_budget_bytes() -> u64;
-    fn nv_rs_rmapi_os_page_dma_peek_batch(
+    fn nv_rs_core_page_dma_peek_batch(
         gpu_id: u32,
         token: u64,
         start_page: u64,
@@ -3728,7 +3728,7 @@ fn find_tree(token: u64) -> Option<&'static SysmemPageTree> {
 }
 
 /// Fetches DMA addresses for `out.len()` pages starting at `start_page`, adaptively halving
-/// the batch size on `NO_MEMORY` (which `nv_rs_rmapi_os_page_dma_batch` returns if the
+/// the batch size on `NO_MEMORY` (which `nv_rs_core_page_dma_batch` returns if the
 /// per-call scan budget is exhausted on a 512-page batch) and propagating exact `NvStatus`.
 fn fetch_window_dmas(
     start_page: u64,
@@ -4133,7 +4133,7 @@ fn map_external_sysmem_runs_with(
         {
             SysmemDmaSource::Contiguous(dma_base)
         }
-        // `nv_rs_rmapi_os_dma_single_seg` (rmapi_node.c, where the contract is stated) refuses such a segment itself.
+        // `nv_rs_core_dma_single_seg` (rmapi_node.c, where the contract is stated) refuses such a segment itself.
         // Checked again because `dma_base + cur` below must not overflow in the kernel.
         Ok(_) => return refused(status::INVALID_ADDRESS),
         // The probe is optional. After `NO_MEMORY` the batched lookup may still succeed: `fetch_window_dmas` halves
@@ -4223,7 +4223,7 @@ fn map_external_sysmem_runs(
             let mut dma_base = 0u64;
             // SAFETY: `&mut dma_base` is a valid, aligned out-pointer for this FFI call.
             let rc = unsafe {
-                nv_rs_rmapi_os_dma_single_seg(gpu_id, token, page, count, &mut dma_base)
+                nv_rs_core_dma_single_seg(gpu_id, token, page, count, &mut dma_base)
             };
             if rc == 0 {
                 Ok(dma_base)
@@ -4234,7 +4234,7 @@ fn map_external_sysmem_runs(
         |page, out| {
             // SAFETY: `out.as_mut_ptr()` points to `out.len()` writable `u64` elements.
             unsafe {
-                nv_rs_rmapi_os_page_dma_batch(
+                nv_rs_core_page_dma_batch(
                     gpu_id,
                     token,
                     page,
@@ -5029,7 +5029,7 @@ impl KernelUvmBackend {
             return rc;
         }
         unsafe {
-            nv_rs_rmapi_os_page_dma_peek_batch(
+            nv_rs_core_page_dma_peek_batch(
                 gpu_id,
                 token,
                 start_page,
@@ -17304,7 +17304,7 @@ mod tests {
         let mut backend = KernelUvmBackend::default();
 
         // 1. Complete 64 KiB aligned, contiguous sysmem replacement skips small-table allocation
-        //    during preflight (using inspection-only peek, never nv_rs_rmapi_os_page_dma_batch),
+        //    during preflight (using inspection-only peek, never nv_rs_core_page_dma_batch),
         //    clears the old big PTE without detaching big_pt, and installs the new 64 KiB big PTE
         //    in that same big_pt with ZERO page-table allocations even under OOM.
         let peek_calls = std::rc::Rc::new(std::cell::Cell::new(0u32));
@@ -20040,7 +20040,7 @@ mod tests {
         unsafe { with_rmapi_lock(|| tree.destroy(&mut pools)) };
     }
 
-    /// What the consumer makes of every answer `nv_rs_rmapi_os_dma_single_seg` can give (the contract at its C
+    /// What the consumer makes of every answer `nv_rs_core_dma_single_seg` can give (the contract at its C
     /// definition; its side is checked by `tests/offline/test_rmapi_dma_o1_sync_and_single_seg.py`, case 5).
     #[test]
     fn map_external_sysmem_single_seg_contract_table() {

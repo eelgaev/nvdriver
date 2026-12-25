@@ -4336,7 +4336,7 @@ fn ga10x_dma_map_requires_local_video_and_uses_target_gpu_for_system_pages() {
     let (_, system) = map.split_once("Backing::System {").unwrap();
     let (system, user_pages) = system.split_once("Backing::UserPages {").unwrap();
     for arm in [system, user_pages] {
-        assert!(arm.contains("nv_rs_rmapi_os_page_dma_batch(g.gpu_id,"));
+        assert!(arm.contains("nv_rs_core_page_dma_batch(g.gpu_id,"));
     }
     assert!(user_pages.contains("gpu_cacheable,"));
     let rmapi = include_str!("../../kernel/rmapi_node.rs");

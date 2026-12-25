@@ -38,10 +38,10 @@ unsafe extern "C" {
     fn nv_rs_os_capable_admin() -> bool;
     fn nv_rs_os_capable_nice() -> bool;
     fn nv_rs_current_uid() -> u32;
-    fn nv_rs_rmapi_os_page_dma(gpu_id: u32, token: u64, page_index: u64, dma: *mut u64) -> u32;
+    fn nv_rs_core_page_dma(gpu_id: u32, token: u64, page_index: u64, dma: *mut u64) -> u32;
     fn nv_rs_rmapi_os_kernel_address(token: u64) -> u64;
     fn nv_rs_rusd_schedule(ms: u32);
-    fn nv_rs_rmapi_os_page_dma_batch(
+    fn nv_rs_core_page_dma_batch(
         gpu_id: u32,
         token: u64,
         start_page: u64,
@@ -6489,7 +6489,7 @@ fn map_dma_ga10x(
                 let n = (pages_n - mapped_pages).min(64);
                 let ptr = batch.as_mut_ptr().cast::<u64>();
                 let dma_rc = unsafe {
-                    nv_rs_rmapi_os_page_dma_batch(g.gpu_id, pages, start_pg + mapped_pages, n, ptr)
+                    nv_rs_core_page_dma_batch(g.gpu_id, pages, start_pg + mapped_pages, n, ptr)
                 };
                 if dma_rc != 0 {
                     r = Err(if dma_rc == ST_BUSY_RETRY {
@@ -6543,7 +6543,7 @@ fn map_dma_ga10x(
                 let n = (pages_n - mapped_pages).min(64);
                 let ptr = batch.as_mut_ptr().cast::<u64>();
                 let dma_rc = unsafe {
-                    nv_rs_rmapi_os_page_dma_batch(g.gpu_id, pages, start_pg + mapped_pages, n, ptr)
+                    nv_rs_core_page_dma_batch(g.gpu_id, pages, start_pg + mapped_pages, n, ptr)
                 };
                 if dma_rc != 0 {
                     r = Err(if dma_rc == ST_BUSY_RETRY {
@@ -8732,7 +8732,7 @@ fn resolve_userd_pa(
                 return Err(ST_INVALID_STATE);
             };
             let mut dma_pa = 0u64;
-            if unsafe { nv_rs_rmapi_os_page_dma(gpu_id, pages, index, &mut dma_pa) } != 0 {
+            if unsafe { nv_rs_core_page_dma(gpu_id, pages, index, &mut dma_pa) } != 0 {
                 return Err(ST_INVALID_ARGUMENT);
             }
             let Some(addr) = dma_pa.checked_add(within) else {
@@ -8873,7 +8873,7 @@ fn channel(
                         };
                         let avail = m.size - ctx_off;
                         if unsafe {
-                            nv_rs_rmapi_os_page_dma(g.gpu_id, pages, page_idx, &mut err_pa)
+                            nv_rs_core_page_dma(g.gpu_id, pages, page_idx, &mut err_pa)
                         } == 0
                         {
                             err_pa = err_pa.saturating_add(page_off);
@@ -9984,7 +9984,7 @@ fn sysmem_contiguous_dma(
     let start_pg = offset >> 12;
     let end_pg = offset.checked_add(span - 1).ok_or(ST_INVALID_ARGUMENT)? >> 12;
     let mut first_dma = 0u64;
-    if unsafe { nv_rs_rmapi_os_page_dma(gpu_id, pages, start_pg, &mut first_dma) } != 0
+    if unsafe { nv_rs_core_page_dma(gpu_id, pages, start_pg, &mut first_dma) } != 0
         || first_dma == 0
     {
         return Err(ST_INVALID_STATE);
@@ -9993,7 +9993,7 @@ fn sysmem_contiguous_dma(
         let mut prev = first_dma;
         for pg in (start_pg + 1)..=end_pg {
             let mut dma = 0u64;
-            if unsafe { nv_rs_rmapi_os_page_dma(gpu_id, pages, pg, &mut dma) } != 0
+            if unsafe { nv_rs_core_page_dma(gpu_id, pages, pg, &mut dma) } != 0
                 || dma != prev.saturating_add(0x1000)
             {
                 return Err(ST_INVALID_ARGUMENT);
@@ -14756,7 +14756,7 @@ pub(crate) fn rusd_link(
         }
     };
     let mut dma = 0u64;
-    if unsafe { nv_rs_rmapi_os_page_dma(gpu, b.pages, 0, &mut dma) } != 0 || dma == 0 {
+    if unsafe { nv_rs_core_page_dma(gpu, b.pages, 0, &mut dma) } != 0 || dma == 0 {
         trace(b"RUSD buffer has no DMA address\0", 0, 0, 0, 0);
         return;
     }
