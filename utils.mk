@@ -29,15 +29,30 @@ endif
 NM ?= $(call nv_rs_llvm_tool,llvm-nm,nm)
 OBJCOPY ?= $(call nv_rs_llvm_tool,llvm-objcopy,objcopy)
 else
-NM ?= nm
-OBJCOPY ?= objcopy
+# A cross build (CROSS_COMPILE=<prefix>, as Kbuild takes it) needs the target's binutils here too.
+ifneq ($(CROSS_COMPILE),)
+ifeq ($(origin LD),default)
+LD := $(CROSS_COMPILE)ld
+endif
+ifeq ($(origin AR),default)
+AR := $(CROSS_COMPILE)ar
+endif
+endif
+NM ?= $(CROSS_COMPILE)nm
+OBJCOPY ?= $(CROSS_COMPILE)objcopy
 endif
 # Honor the active toolchain on PATH and retain the rustup fallback.
 CARGO ?= $(or $(shell command -v cargo),$(wildcard $(HOME)/.cargo/bin/cargo),cargo)
 # Resolve rustc via rustup (including ~/.cargo/bin when non-interactive PATH omits it),
 # falling back to ~/.cargo/bin/rustc or PATH rustc. Override with RUSTC=... as before.
 RUSTC ?= $(or $(shell cd $(call nv_rs_shell_quote,$(ROOT)) && PATH="$(HOME)/.cargo/bin:$$PATH" rustup which rustc 2>/dev/null),$(wildcard $(HOME)/.cargo/bin/rustc),$(shell command -v rustc))
+NV_RS_LDFLAGS :=
 NV_RS_ARCH ?= $(if $(ARCH),$(ARCH),$(shell uname -m))
+# Keep bounded aggregate copies in the Rust object. LLVM's AArch64 and PowerPC defaults
+# lower even medium-sized struct moves to kernel libcalls. The object gate
+# still rejects any surviving calls and any oversized stack frame.
+NV_RS_INLINE_COPIES := -Cllvm-args=--max-store-memcpy=4096 -Cllvm-args=--max-store-memset=4096 \
+    -Cllvm-args=--max-store-memmove=32 -Cllvm-args=--disable-memcpy-idiom -Cllvm-args=--disable-memmove-idiom
 ifneq ($(filter arm64 aarch64,$(NV_RS_ARCH)),)
 RUST_KERNEL_TARGET := aarch64-unknown-none
 # ARM64 kernel target (RK3588 / Ampere Altra / Apple Silicon Linux): no NEON/FP in kernel mode.
@@ -45,11 +60,7 @@ RUST_KERNEL_FLAGS := --edition=2024 --crate-type=lib --target=$(RUST_KERNEL_TARG
     --emit=obj -C opt-level=2 -C panic=abort -C relocation-model=static \
     -C code-model=small -C target-feature=-neon -C force-frame-pointers=yes \
     -C overflow-checks=yes -C debuginfo=1
-# Keep bounded aggregate copies in the Rust object. LLVM's AArch64 defaults
-# lower even medium-sized struct moves to kernel libcalls. The object gate
-# still rejects any surviving calls and any oversized stack frame.
-RUST_KERNEL_FLAGS += -Cllvm-args=--max-store-memcpy=4096 -Cllvm-args=--max-store-memset=4096 \
-    -Cllvm-args=--max-store-memmove=32 -Cllvm-args=--disable-memcpy-idiom -Cllvm-args=--disable-memmove-idiom
+RUST_KERNEL_FLAGS += $(NV_RS_INLINE_COPIES)
 NV_RS_ARM64_ABI_MISMATCH :=
 NV_RS_KERNEL_ARM64_BTI ?= $(if $(shell grep -q '^CONFIG_ARM64_BTI_KERNEL=y$$' $(call nv_rs_shell_quote,$(KERNEL_OUTPUT)/.config) 2>/dev/null && echo y),1,0)
 NV_RS_KERNEL_ARM64_PAC ?= $(if $(shell grep -q '^CONFIG_ARM64_PTR_AUTH_KERNEL=y$$' $(call nv_rs_shell_quote,$(KERNEL_OUTPUT)/.config) 2>/dev/null && echo y),1,0)
@@ -85,6 +96,22 @@ ifeq ($(NV_RS_KERNEL_KCFI),1)
 RUST_KERNEL_FLAGS += -Z sanitizer=kcfi
 export RUSTC_BOOTSTRAP := 1
 endif
+else ifneq ($(filter powerpc ppc64 ppc64le powerpc64le,$(NV_RS_ARCH)),)
+# 64-bit little-endian PowerPC, ELFv2 (IBM AC922). Linux names both byte orders ARCH=powerpc, and
+# the object format differs, so the target kernel's configuration decides.
+ifeq ($(shell cfg=$(call nv_rs_shell_quote,$(KERNEL_OUTPUT)/.config); test -f "$$cfg" && ! { grep -q '^CONFIG_PPC64=y$$' "$$cfg" && grep -q '^CONFIG_CPU_LITTLE_ENDIAN=y$$' "$$cfg"; } && echo bad),bad)
+$(error PowerPC builds need a 64-bit little-endian kernel; $(KERNEL_OUTPUT)/.config is not one)
+endif
+# rustc has no PowerPC target without AltiVec and VSX, so src/nvidia/powerpc64le-nvrs-none.json
+# describes one. LLVM cannot turn the scalar FPU off as well: tools/ppc64_codegen.py refuses an
+# object that touches it. The large code model is what Linux uses for modules.
+RUST_KERNEL_TARGET := $(ROOT)/src/nvidia/powerpc64le-nvrs-none.json
+RUST_KERNEL_FLAGS := --edition=2024 --crate-type=lib --target=$(RUST_KERNEL_TARGET) \
+    --emit=obj -Z unstable-options -C opt-level=2 -C panic=abort -C relocation-model=static \
+    -C code-model=large -C no-redzone=yes -C overflow-checks=yes -C debuginfo=1 $(NV_RS_INLINE_COPIES)
+# GNU ld for powerpc64 defaults to big endian; ld.lld accepts the same name.
+NV_RS_LDFLAGS := -m elf64lppc
+export RUSTC_BOOTSTRAP := 1
 else
 RUST_KERNEL_TARGET := x86_64-unknown-none
 # Kernel target supplies a soft-float, no-SSE core; explicit flags document ABI.
@@ -199,8 +226,9 @@ endif
 RUST_KERNEL_RLIB_DIR := $(ROOT)/target/kernel-rlib/$(RUST_CONFIG_KEY)
 NV_RS_PRIOR_DEFAULT_GOAL := $(.DEFAULT_GOAL)
 NV_RS_ARM_SYSROOT_READY :=
-ifeq ($(RUST_KERNEL_TARGET)-$(NV_RS_KERNEL_SCS),aarch64-unknown-none-1)
-# The distributed core may use x18 even if every local crate reserves it.
+ifneq ($(filter aarch64-unknown-none-1 %.json-,$(RUST_KERNEL_TARGET)-$(NV_RS_KERNEL_SCS)),)
+# The distributed core may use x18 even if every local crate reserves it, and
+# a target described by a .json file has no distributed core at all.
 # The configuration key above already includes the compiler and target flags.
 NV_RS_ARM_SYSROOT := $(RUST_KERNEL_RLIB_DIR)/sysroot
 NV_RS_ARM_STD_FLAGS := $(filter-out --edition=% --crate-type=% --target=% --emit=%,$(RUST_KERNEL_FLAGS)) -Cembed-bitcode=yes
@@ -216,9 +244,9 @@ $(NV_RS_ARM_SYSROOT_READY): $(ROOT)/utils.mk $(ROOT)/rust-toolchain.toml $(ROOT)
 	unset CARGO_ENCODED_RUSTFLAGS; \
 	RUSTC_BOOTSTRAP=1 RUSTC="$(RUSTC)" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1024 \
 	RUSTFLAGS="$(NV_RS_ARM_STD_FLAGS)" \
-	"$(CARGO)" -Zbuild-std=core build --locked --offline --release -p nv-rs-abi \
+	"$(CARGO)" -Zbuild-std=core $(if $(filter %.json,$(RUST_KERNEL_TARGET)),-Zjson-target-spec )build --locked --offline --release -p nv-rs-abi \
 	    --target $(RUST_KERNEL_TARGET) --target-dir "$$tmp/build"; \
-	lib="$(NV_RS_ARM_SYSROOT)/lib/rustlib/$(RUST_KERNEL_TARGET)/lib"; \
+	lib="$(NV_RS_ARM_SYSROOT)/lib/rustlib/$(basename $(notdir $(RUST_KERNEL_TARGET)))/lib"; \
 	mkdir -p "$$lib"; \
 	for name in core compiler_builtins; do \
 	    find "$$tmp/build" -name "lib$$name-*.rlib" -type f -exec cp {} "$$tmp/" \;; \

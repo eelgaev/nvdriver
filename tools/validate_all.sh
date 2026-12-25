@@ -139,6 +139,7 @@ optional_step test_native_compute sh tools/test_native_compute.sh
 step test_kernel_unit sh tools/test_kernel_unit.sh
 step test_kernel_make_flags python3 tests/offline/test_kernel_make_flags.py
 step test_kernel_module_gate python3 tests/kernel-module-gate/test_gate_cases.py
+step test_ppc64_codegen python3 tests/kernel-module-gate/test_ppc64_codegen.py
 step test_symbol_conformance python3 tests/kernel-module-gate/test_symbol_conformance.py
 step test_replay_uvm_status python3 tests/offline/test_replay_uvm_status.py
 step test_kernel_archive python3 tests/kernel-module-gate/test_kernel_archive.py

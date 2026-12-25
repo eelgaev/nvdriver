@@ -1,0 +1,17 @@
+{
+  "abi": "elfv2",
+  "arch": "powerpc64",
+  "code-model": "large",
+  "cpu": "ppc64le",
+  "data-layout": "e-m:e-Fn32-i64:64-i128:128-n32:64-S128-v256:256:256-v512:512:512",
+  "disable-redzone": true,
+  "features": "-altivec,-vsx",
+  "linker": "rust-lld",
+  "linker-flavor": "gnu-lld",
+  "llvm-abiname": "elfv2",
+  "llvm-target": "powerpc64le-unknown-linux-gnu",
+  "max-atomic-width": 64,
+  "panic-strategy": "abort",
+  "relocation-model": "static",
+  "target-pointer-width": 64
+}

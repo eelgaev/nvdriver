@@ -22,6 +22,27 @@ RUST_KERNEL_EXTRA_FLAGS=-Cdebuginfo=0 sh tools/test_gpu_arch_codegen.sh
 
 With SCS enabled, the module checker reserves x18 and permits only the standard link-register push and pop through it. The checker also rejects NEON/FP use, memory helper calls and excessive stack frames. A successful build establishes no hardware result.
 
+## PowerPC (ppc64le) builds
+
+`ARCH=powerpc` builds for a 64-bit little-endian ELFv2 kernel; a big-endian configuration is refused. No rustup target fits, so `src/nvidia/powerpc64le-nvrs-none.json` describes one without AltiVec and VSX and Make compiles `core` for it. Populate Cargo's build-std cache once, online, from the repository root:
+
+```sh
+rustup component add rust-src
+RUSTC_BOOTSTRAP=1 cargo -Zbuild-std=core -Zjson-target-spec build --locked --release \
+    --target "$PWD/src/nvidia/powerpc64le-nvrs-none.json" -p nv-rs-abi
+```
+
+Then build, natively or with a cross compiler. Nothing is installed or loaded:
+
+```sh
+make ARCH=powerpc KERNEL_SOURCES=/path/to/kernel/build modules
+make ARCH=powerpc CROSS_COMPILE=powerpc64-linux- KERNEL_SOURCES=/path/to/kernel/build modules
+```
+
+The target's scalar FPU cannot be switched off in rustc, so `tools/ppc64_codegen.py` decodes the Rust object. The build fails on any floating-point, AltiVec, VSX, transactional-memory or prefixed instruction, on a frame above 1024 bytes or of variable size, and on a relocation type that the Linux 6.12 powerpc module loader does not implement.
+
+This covers the build only. The driver has never run on PowerPC, and its 64 KiB page support is unfinished.
+
 ## Stock-parity version-independent patterns
 
 Where stock NVIDIA `580.178.04` avoids `#if LINUX_VERSION_CODE` guards altogether, we mirror stock directly:
