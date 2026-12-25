@@ -2901,9 +2901,12 @@ impl<S: PmaStorage> UvmInterfaceRegistry<S> {
         if length > alloc.length {
             return Err(NvStatus::INVALID_ARGUMENT);
         }
-        Ok(alloc
+        // stock divergence SD-192: nothing maps video memory for the CPU here, and UVM would write through any address
+        // it gets.
+        alloc
             .sysmem
-            .map_or(gpu_va, |backing| backing.cpu_ptr as u64))
+            .map(|backing| backing.cpu_ptr as u64)
+            .ok_or(status::NOT_SUPPORTED)
     }
 
     /// `nvUvmInterfaceMemoryCpuUnMap` (`nv_uvm_interface.c:545-552`).
@@ -5017,7 +5020,11 @@ mod tests {
             .unwrap();
         let va2 = reg.memory_alloc_fb(vas, 4096, &mut fb_alloc).unwrap();
         let dup_va = reg.dup_allocation(vas, va2, vas2, 4096).unwrap();
-        assert_eq!(reg.memory_cpu_map(vas2, dup_va, 4096), Ok(dup_va));
+        // Without memory of ours behind it there is no CPU address to give.
+        assert_eq!(
+            reg.memory_cpu_map(vas2, dup_va, 4096),
+            Err(NV_ERR_NOT_SUPPORTED)
+        );
         assert_eq!(reg.memory_cpu_unmap(vas2, dup_va), NvStatus::OK);
         assert_eq!(reg.memory_free(vas2, dup_va), NvStatus::OK);
         assert_eq!(reg.memory_free(vas, va2), NvStatus::OK);
@@ -6232,7 +6239,11 @@ mod tests {
         sys_info.h_phys_handle = 0;
         let non_owned_va = reg.memory_alloc_sys(vas1, 4096, &mut sys_info).unwrap();
         let dup_va = reg.dup_allocation(vas1, non_owned_va, vas2, 4096).unwrap();
-        assert_eq!(reg.memory_cpu_map(vas2, dup_va, 4096), Ok(dup_va));
+        // Without memory of ours behind it there is no CPU address to give.
+        assert_eq!(
+            reg.memory_cpu_map(vas2, dup_va, 4096),
+            Err(NV_ERR_NOT_SUPPORTED)
+        );
     }
 
     #[test]

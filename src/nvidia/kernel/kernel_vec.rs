@@ -595,6 +595,11 @@ mod tests {
     }
 
     #[unsafe(no_mangle)]
+    extern "C" fn nv_rs_uvm_free_owned_sysmem(p: *mut c_void) {
+        nv_rs_uvm_kvfree(p);
+    }
+
+    #[unsafe(no_mangle)]
     extern "C" fn nv_rs_uvm_kvfree(p: *mut c_void) {
         if p.is_null() {
             return;

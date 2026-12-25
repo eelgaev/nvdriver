@@ -42,7 +42,7 @@ class BridgeMemorySlotsTest(unittest.TestCase):
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
-#include <stdlib.h>
+#include <stddef.h>
 #include <errno.h>
 
 typedef uint64_t u64, UvmGpuPointer, uvmGpuAddressSpaceHandle;
@@ -56,16 +56,13 @@ static void nv_rs_uvm_iface_memory_free(u64 vas, u64 va)
     assert(vas == 1 && va != 0);
     ++frees;
 }
-static void kvfree(void *ptr) { free(ptr); }
-static void free_pages_exact(void *ptr, size_t size) { assert(size); free(ptr); }
 """
         main = r"""
 int main(void)
 {
     for (int round = 0; round < 2; ++round) {
         for (u64 i = 1; i <= NV_RS_BRIDGE_MAX_MEM_ALLOCS; ++i) {
-            void *ptr = malloc(1);
-            assert(ptr && bridge_mem_insert(1, i, ptr, 1, false) == 0);
+            assert(bridge_mem_insert(1, i) == 0);
         }
         for (u64 i = 1; i <= NV_RS_BRIDGE_MAX_MEM_ALLOCS; ++i)
             nvUvmInterfaceMemoryFree(1, i);
@@ -160,7 +157,21 @@ static void *alloc_pages_exact(size_t size, unsigned flags)
     assert(flags == 0);
     return calloc(1, size);
 }
-static uintptr_t virt_to_phys(void *ptr) { return (uintptr_t)ptr; }
+struct pci_dev { int references; };
+static struct pci_dev gpu_pdev;
+static bool map_fails;
+static unsigned maps;
+static struct pci_dev *bridge_gpu_pdev_get(int index) { assert(index == 0); gpu_pdev.references++; return &gpu_pdev; }
+static void pci_dev_put(struct pci_dev *pdev) { if (pdev) pdev->references--; }
+static int nv_rs_uvm_dma_map_buffer(struct pci_dev *pdev, const void *cpu, size_t bytes, bool contiguous, u64 *out)
+{
+    assert(pdev == &gpu_pdev && pdev->references > 0 && bytes && contiguous);
+    if (map_fails && maps)
+        return -5;
+    maps++;
+    *out = (uintptr_t)cpu;
+    return 0;
+}
 static int bridge_handle_map_get(const void *map, size_t count, u64 handle)
 {
     assert(map && count && handle);
@@ -182,13 +193,16 @@ static u32 nv_rs_uvm_iface_channel_allocate(u64 tsg, const UvmGpuChannelAllocPar
     return allocate_status;
 }
 
-static void kvfree(void *ptr) { free(ptr); }
 static void free_pages_exact(void *ptr, size_t size)
 {
+    if (!ptr)
+        return;
     assert(size == 4096 || size == 8192);
     ++page_frees;
     free(ptr);
 }
+
+static void nv_rs_uvm_free_pages_exact(size_t ptr, size_t size) { free_pages_exact((void *)ptr, size); }
 
 static u32 nv_rs_uvm_iface_retain_channel_pages(u64 handle, size_t userd_cpu, size_t userd_size,
                                                size_t gpfifo_cpu, size_t gpfifo_size)
@@ -385,6 +399,12 @@ int main(void)
         assert(g_bridge_chans[i].used && g_bridge_chans[i].handle == 0);
     bridge_chan_free(tracked_handle);
     bridge_chan_free(4);
+    /* The second mapping fails: no channel, both buffers freed, no device reference kept. */
+    page_frees = maps = 0;
+    map_fails = true;
+    assert(nvUvmInterfaceChannelAllocate(parent, &params, &channel, &info) != NV_OK);
+    map_fails = false;
+    assert(maps == 1 && page_frees == 2 && gpu_pdev.references == 0);
     memset(g_bridge_chans, 0, sizeof(g_bridge_chans));
 
     for (unsigned i = 0; i < 2; ++i) {

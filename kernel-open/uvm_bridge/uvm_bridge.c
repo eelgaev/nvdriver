@@ -17,6 +17,7 @@
 #include <linux/workqueue.h>
 
 #include "nv_uvm_abi.h"
+#include "../nvidia/uvm_dma_pages.h"
 
 /* Imported from nvidia_rs.ko (all 76 Rust UVM interface handlers). */
 extern u32 nv_rs_uvm_iface_register_uvm_callbacks(size_t ops_cookie);
@@ -126,6 +127,8 @@ struct nv_rs_bridge_gpu {
 	bool registered;
 	u32 refcount;
 	NvProcessorUuid uuid;
+	/* a reference, from RegisterGpu to the last UnregisterGpu */
+	struct pci_dev *pdev;
 	u64 bar0_vaddr;
 	/* RM's GV100 non-replayable fault queue is on (InitFaultInfo .. DestroyFaultInfo) */
 	bool non_replayable;
@@ -140,11 +143,8 @@ struct nv_rs_bridge_handle_gpu {
 
 struct nv_rs_bridge_mem {
 	bool used;
-	bool pages_exact;
 	u64 va_space;
 	u64 gpu_va;
-	void *cpu_ptr;
-	size_t alloc_size;
 };
 
 struct nv_rs_bridge_chan_pages {
@@ -305,6 +305,20 @@ static void bridge_gpu_set_non_replayable(int gpu_idx, bool on)
 	mutex_unlock(&g_bridge_lock);
 }
 
+/* The device that does the DMA of a GPU, with a reference for pci_dev_put(). */
+static struct pci_dev *bridge_gpu_pdev_get(int gpu_idx)
+{
+	struct pci_dev *pdev = NULL;
+
+	if (gpu_idx < 0 || gpu_idx >= MAX_BRIDGE_GPUS)
+		return NULL;
+	mutex_lock(&g_bridge_lock);
+	if (g_bridge_gpus[gpu_idx].registered && g_bridge_gpus[gpu_idx].pdev)
+		pdev = pci_dev_get(g_bridge_gpus[gpu_idx].pdev);
+	mutex_unlock(&g_bridge_lock);
+	return pdev;
+}
+
 static void bridge_gpu_set_bar0(int gpu_idx, u64 bar0_vaddr)
 {
 	bool start_poll = false;
@@ -408,7 +422,7 @@ static void bridge_pbdma_poll_fn(struct work_struct *w)
 		schedule_delayed_work(&g_pbdma_work, 1);
 }
 
-static int bridge_mem_insert(u64 va_space, u64 gpu_va, void *cpu_ptr, size_t alloc_size, bool pages_exact)
+static int bridge_mem_insert(u64 va_space, u64 gpu_va)
 {
 	int i;
 
@@ -416,11 +430,8 @@ static int bridge_mem_insert(u64 va_space, u64 gpu_va, void *cpu_ptr, size_t all
 	for (i = 0; i < NV_RS_BRIDGE_MAX_MEM_ALLOCS; i++) {
 		if (!g_bridge_mems[i].used) {
 			g_bridge_mems[i].used = true;
-			g_bridge_mems[i].pages_exact = pages_exact;
 			g_bridge_mems[i].va_space = va_space;
 			g_bridge_mems[i].gpu_va = gpu_va;
-			g_bridge_mems[i].cpu_ptr = cpu_ptr;
-			g_bridge_mems[i].alloc_size = alloc_size;
 			mutex_unlock(&g_bridge_lock);
 			return 0;
 		}
@@ -429,51 +440,20 @@ static int bridge_mem_insert(u64 va_space, u64 gpu_va, void *cpu_ptr, size_t all
 	return -ENOMEM;
 }
 
-static void *bridge_mem_find(u64 va_space, u64 gpu_va)
-{
-	int i;
-	void *ptr = NULL;
-
-	mutex_lock(&g_bridge_lock);
-	for (i = 0; i < NV_RS_BRIDGE_MAX_MEM_ALLOCS; i++) {
-		if (g_bridge_mems[i].used &&
-		    g_bridge_mems[i].va_space == va_space &&
-		    g_bridge_mems[i].gpu_va == gpu_va) {
-			ptr = g_bridge_mems[i].cpu_ptr;
-			break;
-		}
-	}
-	mutex_unlock(&g_bridge_lock);
-	return ptr;
-}
-
 static void bridge_mem_remove(u64 va_space, u64 gpu_va)
 {
 	int i;
-	void *ptr = NULL;
-	size_t sz = 0;
-	bool exact = false;
 
 	mutex_lock(&g_bridge_lock);
 	for (i = 0; i < NV_RS_BRIDGE_MAX_MEM_ALLOCS; i++) {
 		if (g_bridge_mems[i].used &&
 		    g_bridge_mems[i].va_space == va_space &&
 		    g_bridge_mems[i].gpu_va == gpu_va) {
-			ptr = g_bridge_mems[i].cpu_ptr;
-			sz = g_bridge_mems[i].alloc_size;
-			exact = g_bridge_mems[i].pages_exact;
 			g_bridge_mems[i].used = false;
-			g_bridge_mems[i].cpu_ptr = NULL;
 			break;
 		}
 	}
 	mutex_unlock(&g_bridge_lock);
-	if (ptr) {
-		if (exact)
-			free_pages_exact(ptr, sz);
-		else
-			kvfree(ptr);
-	}
 }
 
 static struct nv_rs_bridge_chan *bridge_chan_reserve(void)
@@ -497,10 +477,8 @@ static struct nv_rs_bridge_chan *bridge_chan_reserve(void)
 
 static void bridge_chan_free_pages(struct nv_rs_bridge_chan_pages pages)
 {
-	if (pages.userd_cpu)
-		free_pages_exact(pages.userd_cpu, pages.userd_size);
-	if (pages.gpfifo_cpu)
-		free_pages_exact(pages.gpfifo_cpu, pages.gpfifo_size);
+	nv_rs_uvm_free_pages_exact((size_t)pages.userd_cpu, pages.userd_size);
+	nv_rs_uvm_free_pages_exact((size_t)pages.gpfifo_cpu, pages.gpfifo_size);
 }
 
 static struct nv_rs_bridge_chan_pages bridge_chan_detach_locked(struct nv_rs_bridge_chan *bc)
@@ -655,6 +633,8 @@ NV_STATUS nvUvmInterfaceRegisterGpu(const NvProcessorUuid *gpuUuid, UvmGpuPlatfo
 					g_bridge_gpus[i].registered = true;
 					g_bridge_gpus[i].refcount = 1;
 					g_bridge_gpus[i].uuid = *gpuUuid;
+					g_bridge_gpus[i].pdev = gpuInfo->pci_dev ?
+						pci_dev_get(gpuInfo->pci_dev) : NULL;
 					break;
 				}
 			}
@@ -669,6 +649,7 @@ EXPORT_SYMBOL(nvUvmInterfaceRegisterGpu);
 void nvUvmInterfaceUnregisterGpu(const NvProcessorUuid *gpuUuid)
 {
 	int i, idx;
+	struct pci_dev *pdev = NULL;
 	bool became_inactive = false;
 	bool any_active = false;
 
@@ -684,6 +665,8 @@ void nvUvmInterfaceUnregisterGpu(const NvProcessorUuid *gpuUuid)
 			g_bridge_gpus[idx].refcount = 0;
 			g_bridge_gpus[idx].registered = false;
 			g_bridge_gpus[idx].bar0_vaddr = 0;
+			pdev = g_bridge_gpus[idx].pdev;
+			g_bridge_gpus[idx].pdev = NULL;
 			became_inactive = true;
 		}
 	}
@@ -702,6 +685,7 @@ void nvUvmInterfaceUnregisterGpu(const NvProcessorUuid *gpuUuid)
 		}
 	}
 	nv_rs_uvm_iface_unregister_gpu(gpuUuid->uuid);
+	pci_dev_put(pdev);
 }
 EXPORT_SYMBOL(nvUvmInterfaceUnregisterGpu);
 
@@ -826,16 +810,12 @@ NV_STATUS nvUvmInterfaceMemoryAllocFB(uvmGpuAddressSpaceHandle vaSpace,
 				      UvmGpuAllocInfo *allocInfo)
 {
 	NV_STATUS st;
-	void *cpu_ptr;
 
 	st = nv_rs_uvm_iface_memory_alloc_fb(h2u(vaSpace), length, gpuPointer, allocInfo);
-	if (st == NV_OK && gpuPointer && length > 0) {
-		cpu_ptr = kvzalloc((size_t)length, GFP_KERNEL);
-		if (!cpu_ptr || bridge_mem_insert(h2u(vaSpace), *gpuPointer, cpu_ptr, (size_t)length, false) != 0) {
-			kvfree(cpu_ptr);
-			nv_rs_uvm_iface_memory_free(h2u(vaSpace), *gpuPointer);
-			return 0x51U; /* NV_ERR_NO_MEMORY */
-		}
+	if (st == NV_OK && gpuPointer && length > 0 &&
+	    bridge_mem_insert(h2u(vaSpace), *gpuPointer) != 0) {
+		nv_rs_uvm_iface_memory_free(h2u(vaSpace), *gpuPointer);
+		return 0x51U; /* NV_ERR_NO_MEMORY */
 	}
 	UVM_TRACE("MemoryAllocFB(vas=0x%llx, len=0x%llx) -> st=0x%x va=0x%llx",
 		  h2u(vaSpace), (u64)length, st, gpuPointer ? *gpuPointer : 0ULL);
@@ -853,8 +833,10 @@ NV_STATUS nvUvmInterfaceMemoryAllocSys(uvmGpuAddressSpaceHandle vaSpace,
 	void *cpu_ptr = NULL;
 	u64 *phys_arr = NULL;
 	size_t alloc_sz = 0;
+	size_t map_pages;
 	u64 num_pages = 0;
-	u64 i;
+	struct pci_dev *pdev;
+	int error;
 
 	if (length > 0) {
 		if ((u64)length > (u64)(SIZE_MAX - PAGE_SIZE + 1))
@@ -863,18 +845,22 @@ NV_STATUS nvUvmInterfaceMemoryAllocSys(uvmGpuAddressSpaceHandle vaSpace,
 		if (alloc_sz == 0)
 			return NV_ERR_INVALID_ARGUMENT;
 		num_pages = DIV_ROUND_UP_ULL(length, uvm_page_size);
+		map_pages = alloc_sz / uvm_page_size;
 		cpu_ptr = vzalloc(alloc_sz);
 		if (!cpu_ptr)
 			return 0x51U; /* NV_ERR_NO_MEMORY */
-		phys_arr = kvmalloc_array((size_t)num_pages, sizeof(u64), GFP_KERNEL);
+		phys_arr = kvmalloc_array(map_pages, sizeof(u64), GFP_KERNEL);
 		if (!phys_arr) {
 			kvfree(cpu_ptr);
 			return 0x51U; /* NV_ERR_NO_MEMORY */
 		}
-		for (i = 0; i < num_pages; i++) {
-			void *p = (u8 *)cpu_ptr + i * uvm_page_size;
-
-			phys_arr[i] = (u64)PFN_PHYS(vmalloc_to_pfn(p)) + offset_in_page(p);
+		pdev = bridge_gpu_pdev_get(bridge_handle_map_get(g_bridge_vas, NV_RS_BRIDGE_MAX_VAS, h2u(vaSpace)));
+		error = nv_rs_uvm_dma_map_buffer(pdev, cpu_ptr, alloc_sz, false, phys_arr);
+		pci_dev_put(pdev);
+		if (error) {
+			kvfree(phys_arr);
+			kvfree(cpu_ptr);
+			return 0x51U; /* NV_ERR_NO_MEMORY */
 		}
 	}
 
@@ -883,7 +869,7 @@ NV_STATUS nvUvmInterfaceMemoryAllocSys(uvmGpuAddressSpaceHandle vaSpace,
 	kvfree(phys_arr);
 	if (st != NV_OK)
 		return st;
-	if (bridge_mem_insert(h2u(vaSpace), *gpuPointer, NULL, 0, false) != 0) {
+	if (bridge_mem_insert(h2u(vaSpace), *gpuPointer) != 0) {
 		nv_rs_uvm_iface_memory_free(h2u(vaSpace), *gpuPointer);
 		return 0x51U;
 	}
@@ -1000,16 +986,15 @@ NV_STATUS nvUvmInterfaceMemoryCpuMap(uvmGpuAddressSpaceHandle vaSpace,
 {
 	u64 ptr_val = 0;
 	NV_STATUS st;
-	void *real_ptr;
 
 	(void)pageSize;
 	if (!cpuPtr)
 		return NV_ERR_INVALID_ARGUMENT;
 	st = nv_rs_uvm_iface_memory_cpu_map(h2u(vaSpace), gpuPointer, length, &ptr_val);
-	if (st == NV_OK) {
-		real_ptr = bridge_mem_find(h2u(vaSpace), gpuPointer);
-		*cpuPtr = real_ptr ? real_ptr : u2h(ptr_val);
-	}
+	if (st == NV_OK)
+		*cpuPtr = u2h(ptr_val);
+	else if (st == NV_ERR_NOT_SUPPORTED)
+		pr_warn_once("uvm_bridge: no CPU mapping of video memory; load nvidia-uvm with uvm_channel_pushbuffer_loc=sys (the default)\n");
 	return st;
 }
 EXPORT_SYMBOL(nvUvmInterfaceMemoryCpuMap);
@@ -1061,6 +1046,8 @@ NV_STATUS nvUvmInterfaceChannelAllocate(const uvmGpuTsgHandle tsg,
 	size_t gpfifo_raw, gpfifo_sz, entries;
 	u64 userd_phys, gpfifo_phys;
 	struct nv_rs_bridge_chan *bc;
+	struct pci_dev *pdev;
+	bool mapped;
 
 	if (!allocParams || !channel || !channelInfo)
 		return NV_ERR_INVALID_ARGUMENT;
@@ -1080,8 +1067,12 @@ NV_STATUS nvUvmInterfaceChannelAllocate(const uvmGpuTsgHandle tsg,
 	st = 0x51U; /* NV_ERR_NO_MEMORY */
 	if (!pages.userd_cpu || !pages.gpfifo_cpu)
 		goto free_pages;
-	userd_phys  = (u64)virt_to_phys(pages.userd_cpu);
-	gpfifo_phys = (u64)virt_to_phys(pages.gpfifo_cpu);
+	pdev = bridge_gpu_pdev_get(bridge_handle_map_get(g_bridge_tsgs, NV_RS_BRIDGE_MAX_TSGS, h2u(tsg)));
+	mapped = !nv_rs_uvm_dma_map_buffer(pdev, pages.userd_cpu, userd_sz, true, &userd_phys) &&
+		 !nv_rs_uvm_dma_map_buffer(pdev, pages.gpfifo_cpu, gpfifo_sz, true, &gpfifo_phys);
+	pci_dev_put(pdev);
+	if (!mapped)
+		goto free_pages;
 
 	bc = bridge_chan_reserve();
 	if (!bc) {
@@ -2003,14 +1994,11 @@ static void __exit nv_rs_uvm_bridge_exit(void)
 	for (i = 0; i < NV_RS_BRIDGE_MAX_MEM_ALLOCS; i++) {
 		if (g_bridge_mems[i].used) {
 			nv_rs_uvm_iface_memory_free(g_bridge_mems[i].va_space, g_bridge_mems[i].gpu_va);
-			if (g_bridge_mems[i].pages_exact)
-				free_pages_exact(g_bridge_mems[i].cpu_ptr, g_bridge_mems[i].alloc_size);
-			else
-				kvfree(g_bridge_mems[i].cpu_ptr);
-			g_bridge_mems[i].cpu_ptr = NULL;
 			g_bridge_mems[i].used = false;
 		}
 	}
+	for (i = 0; i < MAX_BRIDGE_GPUS; i++)
+		pci_dev_put(g_bridge_gpus[i].pdev);
 	memset(g_bridge_gpus, 0, sizeof(g_bridge_gpus));
 	memset(g_bridge_devs, 0, sizeof(g_bridge_devs));
 	memset(g_bridge_vas, 0, sizeof(g_bridge_vas));

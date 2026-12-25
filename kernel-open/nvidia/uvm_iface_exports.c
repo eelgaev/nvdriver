@@ -102,13 +102,6 @@ extern u32 nv_rs_uvm_iface_access_bits_buf_push_hw_word(u64 device, u64 handle,
 extern u32 nv_rs_uvm_iface_register_uvm_events(size_t cookie);
 extern void nv_rs_uvm_iface_deregister_uvm_events(void);
 
-void nv_rs_uvm_free_pages_exact(size_t ptr, size_t size);
-void nv_rs_uvm_free_pages_exact(size_t ptr, size_t size)
-{
-	if (ptr && size)
-		free_pages_exact((void *)ptr, size);
-}
-
 EXPORT_SYMBOL(nv_rs_uvm_iface_register_uvm_callbacks);
 EXPORT_SYMBOL(nv_rs_uvm_iface_deregister_uvm_ops);
 EXPORT_SYMBOL(nv_rs_uvm_iface_register_gpu);

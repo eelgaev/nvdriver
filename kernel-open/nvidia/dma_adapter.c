@@ -426,6 +426,8 @@ static void *dma_alloc_outside_pri_error(struct device *dev, size_t bytes, dma_a
     }
     return cpu;
 }
+/* The core aligns to 4 KiB; dma_alloc_coherent aligns to a kernel page or more. */
+#define NV_RS_DMA_MIN_ALIGN 4096
 int nv_rs_dma_allocate(struct nv_rs_dma_context *ctx, u64 bytes, u64 alignment,
                        struct nv_rs_dma_backing *result)
 {
@@ -434,7 +436,7 @@ int nv_rs_dma_allocate(struct nv_rs_dma_context *ctx, u64 bytes, u64 alignment,
     u64 last, token;
     struct nv_rs_dma_slot *s;
     if (!ctx || !result || bytes == 0 || bytes > NV_RS_DMA_MAX_BYTES ||
-        alignment < PAGE_SIZE || alignment > NV_RS_DMA_MAX_BYTES ||
+        alignment < NV_RS_DMA_MIN_ALIGN || alignment > NV_RS_DMA_MAX_BYTES ||
         !is_power_of_2(alignment)) return -EINVAL;
     allocated = max_t(size_t, (size_t)bytes, (size_t)alignment);
     mutex_lock(&ctx->lock);

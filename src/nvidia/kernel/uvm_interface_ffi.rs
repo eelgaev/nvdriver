@@ -1367,9 +1367,9 @@ fn free_owned_sysmem(cpu_ptr: usize) {
         #[cfg(all(test, not(nv_rs_edu_guest)))]
         TEST_FREED_OWNED_SYSMEM.with_borrow_mut(|freed| freed.push(cpu_ptr));
         unsafe extern "C" {
-            fn nv_rs_uvm_kvfree(ptr: *mut core::ffi::c_void);
+            fn nv_rs_uvm_free_owned_sysmem(ptr: *mut core::ffi::c_void);
         }
-        unsafe { nv_rs_uvm_kvfree(cpu_ptr as *mut core::ffi::c_void) };
+        unsafe { nv_rs_uvm_free_owned_sysmem(cpu_ptr as *mut core::ffi::c_void) };
     }
 }
 

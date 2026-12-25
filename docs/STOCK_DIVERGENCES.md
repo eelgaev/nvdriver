@@ -2944,3 +2944,15 @@ a new entry starts at SD-26.
   uvm_perf_access_counter_momc_migration_enable=0`.
 - **Code**: `src/nvidia/src/uvm/interface_dispatch.rs` (`enable_access_cntr`, comment `stock divergence SD-191`).
 - **Status**: open.
+
+### SD-192: the UVM bridge gives no CPU mapping of video memory
+
+- **Stock**: `nvUvmInterfaceMemoryCpuMap` (`nv_uvm_interface.c`) maps an allocation of `nvUvmInterfaceMemoryAllocFB`
+  through BAR1, or through the coherent aperture.
+- **nvdriver**: it returns NOT_SUPPORTED and logs that the push buffer has to stay in system memory.
+- **Why**: nothing here maps the bridge's video memory. Before, the caller got ordinary system memory that the GPU
+  never sees, so a push written there would have run whatever the video memory held.
+- **Stock's likely reason**: not applicable.
+- **Suspect it when**: nvidia-uvm cannot register a GPU and `uvm_channel_pushbuffer_loc=vid` is set. The default is `sys`.
+- **Code**: `src/nvidia/src/uvm/interface_dispatch.rs` (`memory_cpu_map`, comment `stock divergence SD-192`).
+- **Status**: open.
