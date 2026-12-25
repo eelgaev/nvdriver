@@ -27,7 +27,10 @@ SOURCE = ROOT / "src/nvidia/kernel/uvm_interface_ffi.rs"
 DISPATCH = ROOT / "src/nvidia/src/uvm/interface_dispatch.rs"
 RMAPI_C = ROOT / "kernel-open/nvidia/rmapi_node.c"
 PIN = "nv_rs_rmapi_os_lock_user_pages"
-PIN_CALL = re.compile(rf"\b{PIN}\s*\(")
+# The ioctl counts 4 KiB pages and pins through this wrapper, which holds the only call of PIN.
+CORE_PAGES_C = ROOT / "kernel-open/nvidia/core_pages.c"
+CORE_PIN = "nv_rs_core_lock_user_pages"
+PIN_CALL = re.compile(rf"\b(?:{PIN}|{CORE_PIN})\s*\(")
 NODE_MUTEX = re.compile(
     r"\b(?:mutex_lock_interruptible\s*\(\s*&nv_rs_rmapi_lock\s*\)"
     r"|nv_rs_rmapi_lock_acquire_interruptible\s*\(\s*\))"
@@ -686,7 +689,7 @@ def rust_functions(source):
 
 def pin_calls(source):
     # Omit the helper's prototype and definition when counting actual calls.
-    return PIN_CALL.findall(re.sub(rf"\bu32\s+{PIN}\s*\(", "", source))
+    return PIN_CALL.findall(re.sub(rf"\bu32\s+(?:{PIN}|{CORE_PIN})\s*\(", "", source))
 
 
 def c_pin_calls(source):
@@ -694,27 +697,29 @@ def c_pin_calls(source):
 
 
 def pin_window(body):
+    """The stretch without the node mutex right before the lock nv_rs_rmapi_execute runs under."""
     prepares = list(re.finditer(r"\bnv_rs_rmapi_prepare\s*\(", body))
-    if prepares:
-        release = NODE_UNLOCK.search(body, prepares[-1].end())
-        if release:
-            lock = NODE_MUTEX.search(body, release.end())
-            if lock:
-                return release.end(), lock
+    execute = re.search(r"\bnv_rs_rmapi_execute\s*\(", body)
+    if prepares and execute:
+        locks = list(NODE_MUTEX.finditer(body, prepares[-1].end(), execute.start()))
+        if locks:
+            releases = list(NODE_UNLOCK.finditer(body, prepares[-1].end(), locks[-1].start()))
+            if releases:
+                return releases[-1].end(), locks[-1]
     raise AssertionError("Missing prepare unlock or execute lock in nv_rs_rmapi_ioctl")
 
 
 def pin_call_error(source):
     body = c_body(source, "nv_rs_rmapi_ioctl")
     if len(pin_calls(source)) != 1 or len(PIN_CALL.findall(body)) != 1:
-        return f"Expected exactly one call to {PIN}, in nv_rs_rmapi_ioctl"
+        return f"Expected exactly one call to {CORE_PIN}, in nv_rs_rmapi_ioctl"
     start, lock = pin_window(body)
     if not start <= PIN_CALL.search(body).start() < lock.start():
         return "The page pin must follow the prepare unlock and precede the execute lock"
 
 
 def pin_sources(files):
-    name = re.compile(rb"\b" + PIN.encode() + rb"\b")
+    name = re.compile(rb"\b(?:" + PIN.encode() + rb"|" + CORE_PIN.encode() + rb")\b")
     return [str(path.relative_to(ROOT)) for path, data in files if name.search(data)]
 
 
@@ -863,7 +868,7 @@ def identity_error(name, rm):
 
 
 def pin_status_error(body):
-    if not re.search(rf"\bpp\s*\.\s*status\s*=\s*{PIN}\s*\(", body):
+    if not re.search(rf"\bpp\s*\.\s*status\s*=\s*{CORE_PIN}\s*\(", body):
         return "The pin result must go to pp.status"
 
 
@@ -1056,10 +1061,14 @@ class TestNodeLockOrder(unittest.TestCase):
         exempt = ROOT / "tests/vm/edu_adapter_test.c"
         for directory in (ROOT / "kernel-open", ROOT / "tests"):
             for path in directory.rglob("*"):
-                if path.suffix in (".c", ".h") and path not in (RMAPI_C, exempt):
+                if path.suffix in (".c", ".h") and path not in (RMAPI_C, CORE_PAGES_C, exempt):
                     source = path.read_text(encoding="utf-8", errors="replace")
-                    if PIN in source:
+                    if PIN in source or CORE_PIN in source:
                         self.assertFalse(c_pin_calls(source), str(path.relative_to(ROOT)))
+        wrapper = without_comments(CORE_PAGES_C.read_text(encoding="utf-8"), nested_block_comments=False)
+        self.assertEqual(pin_calls(wrapper), [f"{PIN}("])
+        self.assertEqual(pin_calls(c_body(wrapper, CORE_PIN)), [f"{PIN}("])
+        self.assertNotRegex(c_body(wrapper, CORE_PIN), r"lock_acquire|mutex_lock|node_lock")
         # Wide and Unicode C char literals containing `"` (e.g. `L'"'`, `u'"'`, `U'"'`, `u8'"'`)
         # must not desync string scanning in `without_comments` / `strip_string_literals` and
         # mask a following pin call.
@@ -1106,7 +1115,7 @@ class TestNodeLockOrder(unittest.TestCase):
     def test_moving_pin_after_mutex_is_detected(self):
         self.assertIsNone(pin_call_error(self.rmapi))
         body = c_body(self.rmapi, "nv_rs_rmapi_ioctl")
-        call = re.search(rf"\b{PIN}\s*\([^;]*?\);", body)
+        call = re.search(rf"\b{CORE_PIN}\s*\([^;]*?\);", body)
         self.assertIsNotNone(call, "Missing ioctl pre-pin")
         moved = body[:call.start()] + "0;" + body[call.end():]
         _, lock = pin_window(moved)

@@ -18,7 +18,7 @@ SOURCE = Path(__file__).resolve().parents[2] / "kernel-open/nvidia/rmapi_node.c"
 class DescriptorReply(unittest.TestCase):
     def test_rejected_import_does_not_require_pinnable_reply(self):
         text = SOURCE.read_text()
-        begin = text.index("        pp.status = nv_rs_rmapi_os_lock_user_pages", text.index("static long nv_rs_rmapi_ioctl("))
+        begin = text.index("        pp.status = nv_rs_core_lock_user_pages", text.index("static long nv_rs_rmapi_ioctl("))
         end = text.index("\n    }", begin)
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "admission"
@@ -143,7 +143,7 @@ ADMISSION = r"""
 struct { int command, size; } request;
 struct { int address, pages, writable, token, status; } pp;
 static int desc_reply, user, backing_status, reply_status, reply_calls;
-static int nv_rs_rmapi_os_lock_user_pages(int a, int p, int w, int *token)
+static int nv_rs_core_lock_user_pages(int a, int p, int w, int *token)
 {
     *token = backing_status ? 0 : 123;
     return backing_status;
