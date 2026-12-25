@@ -12519,7 +12519,7 @@ static long nv_rs_rmapi_ioctl(struct file *file, unsigned int command, unsigned 
     size_t build_reservation = SIZE_MAX;
     void __user *user;
     u8 top_buf[96];
-    u8 params_buf[192];
+    u8 params_buf[128];
     u8 *top = NULL, *params = NULL, *nested = NULL;
     u64 address = 0, owner = context->owner, file_owner = context->owner;
     u64 nested_in = 0, nested_out = 0;
